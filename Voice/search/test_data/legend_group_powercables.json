@@ -1,0 +1,93 @@
+{
+ "Legend": [
+  {
+   "layerName": "pcablesnve",
+   "title": "Power Cables - NO NVE",
+   "rules": [
+    {
+     "name": "pcablesnve",
+     "title": "pcablesnve",
+     "symbolizers": [
+      {
+       "Line": {
+        "stroke": "#1E1E1E",
+        "stroke-width": "2.5",
+        "stroke-opacity": "1.0",
+        "stroke-linecap": "butt",
+        "stroke-linejoin": "bevel"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "layerName": "pcablesrijks",
+   "title": "Power Cables - NL Rijkswaterstaat",
+   "rules": [
+    {
+     "name": "pcablesrijks",
+     "title": "pcablesrijks",
+     "symbolizers": [
+      {
+       "Line": {
+        "stroke": "#666666",
+        "stroke-width": "2.5",
+        "stroke-opacity": "1.0",
+        "stroke-linecap": "butt",
+        "stroke-linejoin": "bevel"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "layerName": "pcablesshom",
+   "title": "Power Cables - FR SHOM",
+   "rules": [
+    {
+     "name": "pcablesshom",
+     "title": "pcablesshom",
+     "symbolizers": [
+      {
+       "Line": {
+        "stroke": "#999999",
+        "stroke-width": "2",
+        "stroke-opacity": "1.0",
+        "stroke-linecap": "butt",
+        "stroke-linejoin": "bevel"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "layerName": "pcablesbshcontis",
+   "title": "Power Cables - DE BSH-CONTIS",
+   "rules": [
+    {
+     "name": "pcablesbshcontis",
+     "title": "pcablesbshcontis",
+     "symbolizers": [
+      {
+       "Line": {
+        "stroke": "#000000",
+        "stroke-width": "2",
+        "stroke-opacity": "1.0",
+        "stroke-linecap": "butt",
+        "stroke-linejoin": "bevel",
+        "stroke-dasharray": [
+         "5.0",
+         "2.0"
+        ],
+        "stroke-dashoffset": "0.0"
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

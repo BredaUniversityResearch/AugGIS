@@ -1,0 +1,226 @@
+{"Legend": [
+    {
+    "layerName": "emodnet_bshcontiscables",
+    "title": "Telecommunication Cables - DE BSH-CONTIS",
+    "rules":     [
+            {
+        "name": "raster",
+        "title": "Opaque Raster",
+        "filter": "[isCoverage() = 'true']",
+        "symbolizers": [{"Raster": {"opacity": "1.0"}}]
+      },
+            {
+        "name": "Polygon",
+        "title": "Grey Polygon",
+        "filter": "[dimension(geometry()) = '2']",
+        "symbolizers": [{"Polygon":         {
+          "stroke": "#000000",
+          "stroke-width": "1",
+          "stroke-opacity": "1",
+          "stroke-linecap": "butt",
+          "stroke-linejoin": "miter",
+          "fill": "#AAAAAA",
+          "fill-opacity": "1.0"
+        }}]
+      },
+            {
+        "name": "Line",
+        "title": "Blue Line",
+        "filter": "[dimension(geometry()) = '1']",
+        "symbolizers": [{"Line":         {
+          "stroke": "#0000FF",
+          "stroke-width": 1,
+          "stroke-opacity": "1",
+          "stroke-linecap": "butt",
+          "stroke-linejoin": "miter"
+        }}]
+      },
+            {
+        "name": "point",
+        "title": "Red Square Point",
+        "ElseFilter": "true",
+        "symbolizers": [{"Point":         {
+          "title": "title",
+          "abstract": "abstract",
+          "url": "https://geo.mspchallenge.info/geoserver/kml/icon/generic?0.0.0=",
+          "size": "6",
+          "opacity": "1.0",
+          "rotation": "0.0",
+          "graphics": [          {
+            "mark": "square",
+            "fill": "#FF0000",
+            "fill-opacity": "1.0"
+          }]
+        }}]
+      }
+    ]
+  },
+    {
+    "layerName": "emodnet_rijkscables",
+    "title": "Telecommunication Cables - NL Rijkswaterstaat",
+    "rules":     [
+            {
+        "name": "raster",
+        "title": "Opaque Raster",
+        "filter": "[isCoverage() = 'true']",
+        "symbolizers": [{"Raster": {"opacity": "1.0"}}]
+      },
+            {
+        "name": "Polygon",
+        "title": "Grey Polygon",
+        "filter": "[dimension(geometry()) = '2']",
+        "symbolizers": [{"Polygon":         {
+          "stroke": "#000000",
+          "stroke-width": "1",
+          "stroke-opacity": "1",
+          "stroke-linecap": "butt",
+          "stroke-linejoin": "miter",
+          "fill": "#AAAAAA",
+          "fill-opacity": "1.0"
+        }}]
+      },
+            {
+        "name": "Line",
+        "title": "Blue Line",
+        "filter": "[dimension(geometry()) = '1']",
+        "symbolizers": [{"Line":         {
+          "stroke": "#0000FF",
+          "stroke-width": 1,
+          "stroke-opacity": "1",
+          "stroke-linecap": "butt",
+          "stroke-linejoin": "miter"
+        }}]
+      },
+            {
+        "name": "point",
+        "title": "Red Square Point",
+        "ElseFilter": "true",
+        "symbolizers": [{"Point":         {
+          "title": "title",
+          "abstract": "abstract",
+          "url": "https://geo.mspchallenge.info/geoserver/kml/icon/generic?0.0.0=",
+          "size": "6",
+          "opacity": "1.0",
+          "rotation": "0.0",
+          "graphics": [          {
+            "mark": "square",
+            "fill": "#FF0000",
+            "fill-opacity": "1.0"
+          }]
+        }}]
+      }
+    ]
+  },
+    {
+    "layerName": "emodnet_sigcables",
+    "title": "Telecommunication Cables - FR SIGCables",
+    "rules":     [
+            {
+        "name": "raster",
+        "title": "Opaque Raster",
+        "filter": "[isCoverage() = 'true']",
+        "symbolizers": [{"Raster": {"opacity": "1.0"}}]
+      },
+            {
+        "name": "Polygon",
+        "title": "Grey Polygon",
+        "filter": "[dimension(geometry()) = '2']",
+        "symbolizers": [{"Polygon":         {
+          "stroke": "#000000",
+          "stroke-width": "1",
+          "stroke-opacity": "1",
+          "stroke-linecap": "butt",
+          "stroke-linejoin": "miter",
+          "fill": "#AAAAAA",
+          "fill-opacity": "1.0"
+        }}]
+      },
+            {
+        "name": "Line",
+        "title": "Blue Line",
+        "filter": "[dimension(geometry()) = '1']",
+        "symbolizers": [{"Line":         {
+          "stroke": "#0000FF",
+          "stroke-width": 1,
+          "stroke-opacity": "1",
+          "stroke-linecap": "butt",
+          "stroke-linejoin": "miter"
+        }}]
+      },
+            {
+        "name": "point",
+        "title": "Red Square Point",
+        "ElseFilter": "true",
+        "symbolizers": [{"Point":         {
+          "title": "title",
+          "abstract": "abstract",
+          "url": "https://geo.mspchallenge.info/geoserver/kml/icon/generic?0.0.0=",
+          "size": "6",
+          "opacity": "1.0",
+          "rotation": "0.0",
+          "graphics": [          {
+            "mark": "square",
+            "fill": "#FF0000",
+            "fill-opacity": "1.0"
+          }]
+        }}]
+      }
+    ]
+  },
+    {
+    "layerName": "emodnet_ukfibrecables",
+    "title": "Telecommunication Cables - UK OGA",
+    "rules":     [
+            {
+        "name": "raster",
+        "title": "Opaque Raster",
+        "filter": "[isCoverage() = 'true']",
+        "symbolizers": [{"Raster": {"opacity": "1.0"}}]
+      },
+            {
+        "name": "Polygon",
+        "title": "Grey Polygon",
+        "filter": "[dimension(geometry()) = '2']",
+        "symbolizers": [{"Polygon":         {
+          "stroke": "#000000",
+          "stroke-width": "1",
+          "stroke-opacity": "1",
+          "stroke-linecap": "butt",
+          "stroke-linejoin": "miter",
+          "fill": "#AAAAAA",
+          "fill-opacity": "1.0"
+        }}]
+      },
+            {
+        "name": "Line",
+        "title": "Blue Line",
+        "filter": "[dimension(geometry()) = '1']",
+        "symbolizers": [{"Line":         {
+          "stroke": "#0000FF",
+          "stroke-width": 1,
+          "stroke-opacity": "1",
+          "stroke-linecap": "butt",
+          "stroke-linejoin": "miter"
+        }}]
+      },
+            {
+        "name": "point",
+        "title": "Red Square Point",
+        "ElseFilter": "true",
+        "symbolizers": [{"Point":         {
+          "title": "title",
+          "abstract": "abstract",
+          "url": "https://geo.mspchallenge.info/geoserver/kml/icon/generic?0.0.0=",
+          "size": "6",
+          "opacity": "1.0",
+          "rotation": "0.0",
+          "graphics": [          {
+            "mark": "square",
+            "fill": "#FF0000",
+            "fill-opacity": "1.0"
+          }]
+        }}]
+      }
+    ]
+  }
+]}
