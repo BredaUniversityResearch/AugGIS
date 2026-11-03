@@ -1,4 +1,4 @@
-"""Download one layer of the team's GeoServer for a region, as the file it sends.
+"""Download one layer of the team's GeoServer for a region, as an AugGIS layer entry.
 
 The layer list names the GeoServer's 494 layers from its tile-cache list, which does not say
 what each one is, so they are all "unknown" there. Asking all 494 at start would be 494
@@ -9,18 +9,22 @@ requests; instead the one layer picked is asked at download time, with one WMS D
 
 That answer decides what is downloaded, the way MSP's GeoServerCommunicator does it:
 
-    one description, owsType "WFS"      shapes, from WFS GetFeature (download.py)
-    one description, "WCS" or none      a picture, from WMS GetMap (picture.py). WCS is a raster
+    one description, owsType "WFS"      shapes, from WFS GetFeature (download.download_shapes)
+    one description, "WCS" or none      a picture, from WMS GetMap (download.fetch_picture). WCS is a raster
                                         of values; no owsType is a layer the GeoServer passes on
                                         from another map server, such as EMODnet's vessel density
-    several descriptions                a group, which comes as the picture the GeoServer draws
-                                        of all its members (picture.py)
+    several descriptions                a group, its members merged into one layer (download.download_members)
 
 Every request carries the read-only login MSP itself uses, as HTTP basic authentication,
 from GEOSERVER_USER and GEOSERVER_PASSWORD. Without it the GeoServer answers "no such layer"
 for almost every layer, so without it nothing is asked and the answer says the login is not
 set. The login is only ever sent to the GeoServer's own address: the addresses inside a
 DescribeLayer answer are not used.
+
+The team GeoServer does not draw its layers with MSP's colours, which MSP keeps in its own
+config files. Of its 164 northsee layers, 111 gave a legend: 69 use GeoServer's default
+style (one rule, no filter) and 6 its generic style, which picks a colour by geometry (grey
+polygons, blue lines, red squares) (counted 2026-10-28).
 """
 
 import os
@@ -30,8 +34,9 @@ import time
 import httpx
 
 import download
-import picture
-from download import Refused
+import fetch
+import group
+from refused import Refused
 
 BASE = "https://geo.mspchallenge.info/geoserver"
 OWS = BASE + "/ows"
@@ -59,7 +64,7 @@ def make_client(auth: tuple[str, str]) -> httpx.AsyncClient:
 
     httpx leaves the login off when a redirect goes to another host.
     """
-    return httpx.AsyncClient(timeout=download.TIMEOUT, follow_redirects=True, auth=auth)
+    return httpx.AsyncClient(timeout=fetch.TIMEOUT, follow_redirects=True, auth=auth)
 
 
 async def describe(client: httpx.AsyncClient, layer: dict, title: str) -> list[dict]:
@@ -84,10 +89,10 @@ async def describe(client: httpx.AsyncClient, layer: dict, title: str) -> list[d
         raise Refused(502, "The team GeoServer could not be reached for " + title + " (" + type(exc).__name__ + ").")
 
     if response.status_code == 401:
-        raise Refused(502, download.LOGIN_REFUSED)
+        raise Refused(502, fetch.LOGIN_REFUSED)
     if response.status_code != 200:
         raise Refused(502, "The team GeoServer answered " + str(response.status_code) + " when asked what "
-                      + title + " is" + download.server_reason(response.text))
+                      + title + " is" + fetch.server_reason(response.text))
     if NO_SUCH_LAYER.search(response.text):
         raise Refused(404, "The team GeoServer says it has no layer " + layer["name"] + " (" + title + "). "
                       + "Either the helper's read-only login may not read it, or it was deleted and only "
@@ -96,7 +101,7 @@ async def describe(client: httpx.AsyncClient, layer: dict, title: str) -> list[d
         descriptions = response.json().get("layerDescriptions")
     except (ValueError, AttributeError):
         raise Refused(502, "The team GeoServer could not say what " + title + " is"
-                      + download.server_reason(response.text))
+                      + fetch.server_reason(response.text))
     if not isinstance(descriptions, list) or not descriptions:
         raise Refused(502, "The team GeoServer described " + title + " with no layers in it.")
     return descriptions
@@ -132,17 +137,78 @@ def type_name_of(description: dict, fallback: str) -> str:
 
 
 def shape_layer(name: str, type_name: str) -> dict:
-    """Where a GeoServer layer's shapes are, in the form download.py reads."""
-    return {"source": "geoserver", "name": name, "wfs_url": WFS, "wfs_name": type_name}
+    """Where a GeoServer layer's shapes and legend are, in the form fetch.py reads."""
+    return {"source": "geoserver", "name": name, "url": WMS, "wfs_url": WFS, "wfs_name": type_name}
 
 
 def picture_layer(layer: dict) -> dict:
-    """Where a GeoServer layer's picture is, in the form picture.py reads."""
+    """Where a GeoServer layer's picture is, in the form fetch.py reads."""
     return {"source": "geoserver", "name": layer["name"], "url": WMS}
 
 
-async def download_layer(layer: dict, region: list[float], as_picture: bool) -> dict:
-    """Download one team GeoServer layer for a region, as the file it sends.
+def member_rules(legend: list[dict] | None, type_name: str) -> list[dict]:
+    """A group member's legend rules. The group's legend names members without their workspace."""
+    if legend is None:
+        return []
+    bare_name = type_name.split(":")[-1]
+    for entry in legend:
+        if str(entry.get("layerName")).split(":")[-1] != bare_name:
+            continue
+        rules = entry.get("rules")
+        if isinstance(rules, list):
+            return rules
+    return []
+
+
+def member_title(type_name: str, legend: list[dict] | None, by_name: dict) -> str:
+    """A group member's spoken name from the layer list, else its legend title, else its machine name."""
+    found = by_name.get(("geoserver", type_name))
+    if found is not None:
+        return found["spoken"]
+    if legend is not None:
+        bare_name = type_name.split(":")[-1]
+        for entry in legend:
+            if str(entry.get("layerName")).split(":")[-1] == bare_name and entry.get("title"):
+                return str(entry["title"])
+    return type_name
+
+
+async def download_group(client: httpx.AsyncClient, layer: dict, title: str, descriptions: list[dict],
+                         region: list[float], by_name: dict, started: float) -> dict:
+    """Download every member of a GeoServer group that has shapes, merged into one entry.
+
+    The members are the DescribeLayer answer's descriptions. Their colours come from the
+    group's legend, which has one entry per member.
+
+    Raises:
+        Refused: When no member has shapes, every download failed, or nothing lies in the region.
+    """
+    legend = await fetch.get_legend(client, picture_layer(layer))
+
+    to_fetch = []
+    skipped_members = []
+    for description in descriptions:
+        type_name = type_name_of(description, layer["name"])
+        member_name = member_title(type_name, legend, by_name)
+        if description.get("owsType") != "WFS":
+            skipped_members.append({"name": type_name, "title": member_name, "reason": "only a picture"})
+            continue
+        to_fetch.append({
+            "name": type_name,
+            "title": member_name,
+            "rules": member_rules(legend, type_name),
+            "layer": shape_layer(type_name, type_name),
+        })
+    if not to_fetch:
+        raise Refused(422, "None of the " + str(len(descriptions)) + " layers in " + title
+                      + " can be downloaded as shapes: " + group.skipped_list(skipped_members) + ". "
+                      + group.AS_PICTURE_HINT)
+
+    return await download.download_members(client, title, to_fetch, skipped_members, region, "geoserver", started)
+
+
+async def download_layer(layer: dict, region: list[float], as_picture: bool, by_name: dict) -> dict:
+    """Download one team GeoServer layer for a region, as an AugGIS layer entry.
 
     Nothing is kept: every call asks the GeoServer again, starting with its DescribeLayer.
 
@@ -150,10 +216,12 @@ async def download_layer(layer: dict, region: list[float], as_picture: bool) -> 
         layer: The layer's catalogue entry ("source" "geoserver", "name", "spoken").
         region: [minx, miny, maxx, maxy] in EPSG:3035.
         as_picture: Download it as the GeoServer draws it (a PNG), even when it has shapes.
+        by_name: The catalogue keyed by (source, name), to name a group's members.
 
     Returns:
-        The same answer as an EMODnet download of that kind ("shapes" or "picture"), plus
-        "served_as" (how the GeoServer described it) and the DescribeLayer time in "timings_ms".
+        The same answer as an EMODnet download of that kind ("shapes", "group" or
+        "picture"), plus "served_as" (how the GeoServer described it) and the DescribeLayer
+        time in "timings_ms".
 
     Raises:
         Refused: With a sentence for a missing or refused login, a layer the GeoServer does
@@ -166,10 +234,12 @@ async def download_layer(layer: dict, region: list[float], as_picture: bool) -> 
         raise Refused(503, NO_LOGIN)
 
     async with make_client(auth) as client:
-        descriptions, describe_ms = await download.timed(describe(client, layer, title))
+        descriptions, describe_ms = await fetch.timed(describe(client, layer, title))
         kind = kind_of(descriptions)
-        if as_picture or kind != "shapes":
-            result = await picture.fetch_picture(client, picture_layer(layer), title, region, started)
+        if as_picture or kind == "picture":
+            result = await download.fetch_picture(client, picture_layer(layer), title, region, started)
+        elif kind == "group":
+            result = await download_group(client, layer, title, descriptions, region, by_name, started)
         else:
             type_name = type_name_of(descriptions[0], layer["name"])
             result = await download.download_shapes(client, shape_layer(layer["name"], type_name), title,
