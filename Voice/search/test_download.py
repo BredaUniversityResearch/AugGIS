@@ -1,130 +1,110 @@
-"""Tests for download.py, which downloads EMODnet shapes as the GeoJSON the server sends.
+"""Tests for download.py, the fetch-then-convert steps EMODnet and the team GeoServer share.
 
     python -m pytest Voice/search
 
-A fake server (httpx.MockTransport) answers from the saved answers in test_data/, so no
-server is asked and they run without the containers.
+fetch.get_shapes, fetch.get_legend and fetch.get_picture are swapped for functions that hand
+back saved data from test_data/, so no server is asked. They are swapped in fetch.py because
+that is where download.py looks them up.
 """
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
-import httpx
 import pytest
 
 import download
+import fetch
+from refused import Refused
+from test_convert import assert_auggis_can_load
 
 DATA = Path(__file__).parent / "test_data"
 REGION = [3797132.0, 3137432.0, 3965925.0, 3291676.0]
-
-WIND_FARMS = {"source": "emodnet", "name": "windfarmspoly", "spoken": "Wind Farms (Polygons)", "kind": "shapes",
-              "url": "https://ows.emodnet-humanactivities.eu/wms",
-              "wfs_url": "https://ows.emodnet-humanactivities.eu/wfs", "wfs_name": "emodnet:windfarmspoly"}
+WIND_FARMS = {"source": "emodnet", "name": "windfarmspoly", "url": "https://ows.emodnet-humanactivities.eu/wms",
+              "wfs_name": "emodnet:windfarmspoly", "wfs_url": "https://ows.emodnet-humanactivities.eu/wfs"}
 
 
 def saved(name: str) -> dict:
     return json.loads((DATA / name).read_text(encoding="utf-8"))
 
 
-def fake_client(collection: dict, status: int = 200, requests: list | None = None) -> httpx.AsyncClient:
-    """A client whose every GetFeature is answered with this collection."""
+def fake_shapes_and_legend(monkeypatch, legend: list[dict] | None) -> None:
+    """Answer the shape request with polygons.json and the legend request with this legend."""
 
-    def answer(request: httpx.Request) -> httpx.Response:
-        if requests is not None:
-            requests.append(request)
-        if status != 200:
-            return httpx.Response(status, text="<html>Unauthorized</html>")
-        return httpx.Response(200, json=collection)
+    async def fake_shapes(client, layer, title, region):
+        return saved("polygons.json")
 
-    return httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    async def fake_legend(client, layer):
+        return legend
 
-
-def shapes(collection: dict, status: int = 200, requests: list | None = None) -> dict:
-    async def job():
-        async with fake_client(collection, status, requests) as client:
-            return await download.download_shapes(client, WIND_FARMS, WIND_FARMS["spoken"], REGION, 0.0)
-
-    return asyncio.run(job())
+    monkeypatch.setattr(fetch, "get_shapes", fake_shapes)
+    monkeypatch.setattr(fetch, "get_legend", fake_legend)
 
 
-def test_the_geojson_comes_back_as_the_server_sent_it():
-    collection = saved("polygons.json")
-    result = shapes(collection)
+def member(name: str) -> dict:
+    layer = {"source": "emodnet", "wfs_name": name, "wfs_url": "https://ows.emodnet-humanactivities.eu/wfs"}
+    return {"name": name, "title": "Cables " + name, "rules": [], "layer": layer}
+
+
+def fail_one_member(monkeypatch, failing: str) -> None:
+    """Answer every member's shapes with lines.json, except the member called failing, which is too slow."""
+
+    async def fake_shapes(client, layer, title, region):
+        if layer["wfs_name"] == failing:
+            raise Refused(504, "EMODnet did not send " + title + " in time; try again in a minute.")
+        return saved("lines.json")
+
+    monkeypatch.setattr(fetch, "get_shapes", fake_shapes)
+
+
+def test_download_shapes_builds_the_entry_and_times_each_step(monkeypatch):
+    fake_shapes_and_legend(monkeypatch, saved("legend_simple.json")["Legend"])
+    result = asyncio.run(download.download_shapes(None, WIND_FARMS, "Wind Farms", REGION, time.perf_counter()))
+    assert_auggis_can_load(result["layer"])
     assert result["kind"] == "shapes"
-    assert result["title"] == "Wind Farms (Polygons)"
-    assert result["geojson"] == collection
-    assert result["features"] == 2
+    assert result["title"] == "Wind Farms"
+    assert result["matched"] == 2
     assert result["held_back"] == ""
+    assert [type_entry["name"] for type_entry in result["layer"]["types"]] == ["Approved", "Production", "Other"]
+    assert set(result["timings_ms"]) == {"shapes", "legend", "convert", "total"}
 
 
-def test_the_shape_request_asks_for_epsg_3035_with_the_region_easting_first():
-    requests = []
-    shapes(saved("polygons.json"), requests=requests)
-    asked = requests[0]
-    assert asked.url.path == "/wfs"
-    assert asked.url.params["typeNames"] == "emodnet:windfarmspoly"
-    assert asked.url.params["srsName"] == "EPSG:3035"
-    assert asked.url.params["bbox"] == "3797132.00,3137432.00,3965925.00,3291676.00,EPSG:3035"
+def test_download_shapes_without_a_legend_still_gives_the_shapes(monkeypatch):
+    fake_shapes_and_legend(monkeypatch, None)
+    result = asyncio.run(download.download_shapes(None, WIND_FARMS, "Wind Farms", REGION, time.perf_counter()))
+    assert result["objects"] == 3
+    assert result["colours"] == "single colour, the legend did not load"
 
 
-def test_nothing_in_the_region_is_refused():
-    with pytest.raises(download.Refused) as refused:
-        shapes({"type": "FeatureCollection", "features": []})
-    assert refused.value.status == 422
-    assert refused.value.message == "Nothing from Wind Farms (Polygons) lies in this region."
+def test_download_members_names_a_member_whose_download_failed(monkeypatch):
+    fail_one_member(monkeypatch, "pcablesshom")
+    to_fetch = [member("pcablesrijks"), member("pcablesshom")]
+    result = asyncio.run(download.download_members(None, "Power Cables", to_fetch, [], REGION, "emodnet",
+                                                   time.perf_counter()))
+    assert result["kind"] == "group"
+    assert [type_entry["name"] for type_entry in result["layer"]["types"]] == ["Cables pcablesrijks"]
+    assert result["skipped_members"] == [{"name": "pcablesshom", "title": "Cables pcablesshom",
+                                          "reason": "EMODnet did not send Cables pcablesshom in time; try again "
+                                                    + "in a minute."}]
+    assert set(result["timings_ms"]) == {"shapes", "convert", "total"}
 
 
-def test_a_refused_login_says_where_the_login_is_set():
-    with pytest.raises(download.Refused) as refused:
-        shapes(saved("polygons.json"), status=401)
+def test_download_members_refuses_when_every_member_failed(monkeypatch):
+    fail_one_member(monkeypatch, "pcablesshom")
+    with pytest.raises(Refused) as refused:
+        asyncio.run(download.download_members(None, "Power Cables", [member("pcablesshom")], [], REGION, "emodnet",
+                                              time.perf_counter()))
     assert refused.value.status == 502
-    assert refused.value.message == download.LOGIN_REFUSED
+    assert refused.value.message.startswith("None of the 1 layers in Power Cables could be downloaded: EMODnet")
 
 
-def test_a_layer_that_is_not_shapes_is_refused_before_anything_is_asked():
-    for kind, words in (("picture", "is a picture, not a shape layer"), ("unknown", "did not list its shapes")):
-        layer = dict(WIND_FARMS, kind=kind)
-        with pytest.raises(download.Refused) as refused:
-            asyncio.run(download.download(layer, REGION))
-        assert refused.value.status == 422
-        assert words in refused.value.message
+def test_fetch_picture_refuses_a_picture_that_cannot_be_read(monkeypatch):
+    async def fake_get_picture(client, layer, title, region, width, height):
+        return b"not a png"
 
-
-def test_a_team_geoserver_layer_is_refused_here():
-    layer = dict(WIND_FARMS, source="geoserver")
-    with pytest.raises(download.Refused) as refused:
-        asyncio.run(download.download(layer, REGION))
-    assert refused.value.status == 422
-    assert "geoserver.download_layer" in refused.value.message
-
-
-def test_features_of_is_empty_for_a_collection_without_a_list():
-    assert download.features_of({}) == []
-    assert download.features_of({"features": None}) == []
-
-
-def test_a_geoserver_error_keeps_only_its_reason():
-    body = """<?xml version="1.0" encoding="UTF-8"?><ows:ExceptionReport xmlns:ows="http://www.opengis.net/ows/1.1" version="2.0.0">
-  <ows:Exception exceptionCode="InvalidParameterValue" locator="bbox">
-    <ows:ExceptionText>Requested bounding box contains wrong
-      number of coordinates</ows:ExceptionText>
-  </ows:Exception></ows:ExceptionReport>"""
-    assert download.server_reason(body) == ": Requested bounding box contains wrong number of coordinates."
-    assert download.server_reason("<html>Bad gateway</html>") == "."
-    java = "<ows:ExceptionText>java.lang.IllegalArgumentException: Unknown layer</ows:ExceptionText>"
-    assert download.server_reason(java) == ": Unknown layer."
-
-
-def test_a_geoserver_error_reason_reads_an_ampersand_as_one():
-    body = ("<ServiceExceptionReport><ServiceException>Error for URL "
-            "https://example.org/ows?REQUEST=GetMap&amp;FORMAT=image/png</ServiceException></ServiceExceptionReport>")
-    assert download.server_reason(body) == ": Error for URL https://example.org/ows?REQUEST=GetMap&FORMAT=image/png."
-
-
-def test_held_back_names_the_shapes_the_server_did_not_send():
-    assert download.held_back_sentence("Wind Farms", 48, 48) == ""
-    assert download.held_back_sentence("Wind Farms", None, 48) == ""
-    assert download.held_back_sentence("Wind Farms", "unknown", 48) == ""
-    sentence = download.held_back_sentence("Wind Farms", 1200, 1000)
-    assert sentence == "Wind Farms: the server has 1200 shapes in this region but sent only 1000, so 200 are missing from the layer."
+    monkeypatch.setattr(fetch, "get_picture", fake_get_picture)
+    with pytest.raises(Refused) as refused:
+        asyncio.run(download.fetch_picture(None, WIND_FARMS, "Wind Farms", REGION, time.perf_counter()))
+    assert refused.value.status == 502
+    assert refused.value.message == "EMODnet sent a picture of Wind Farms that cannot be read."

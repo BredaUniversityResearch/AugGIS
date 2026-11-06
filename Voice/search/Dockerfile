@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py area.py catalogue.py download.py geoserver.py matching.py picture.py ./
+COPY app.py area.py catalogue.py colours.py convert.py download.py emodnet.py fetch.py geoserver.py group.py matching.py measure.py picture.py refused.py ./
 
 EXPOSE 8090
 

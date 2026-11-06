@@ -1,216 +1,172 @@
-"""Download one EMODnet shape layer for a region, as the GeoJSON its server sends.
+"""The steps both sources share: fetch a layer, then convert it into an AugGIS layer entry.
 
-The team GeoServer's layers go through geoserver.py, which uses the same pieces with its
-login. The shapes come from the layer's WFS address as GeoJSON in EPSG:3035, the projection an
-AugGIS config uses. The GeoJSON is passed on as the server sent it; nothing in it is changed.
+EMODnet (emodnet.py) and the team GeoServer (geoserver.py) find out differently what a layer
+is, but once they know, they download it the same way, each with its own HTTP client (the
+GeoServer's carries the login):
 
-A layer that is not shapes is fetched as a picture by picture.py, which uses the pieces here.
+    download_shapes   the shapes and the legend at the same time (fetch.py), then convert.py
+    download_members  a group's members, a few at a time (fetch.py), then group.py
+    fetch_picture     the picture of the region (fetch.py), then picture.py
+
+    await download_shapes(client, layer, "Wind Farms (Polygons)", region, started)
+    -> {"kind": "shapes", "layer": {...}, "title": "Wind Farms (Polygons)", "features": 48,
+        "objects": 51, "skipped": 0, "colours": "legend", "geometry": "polygons",
+        "matched": 48, "held_back": "", "timings_ms": {"shapes": 900, "legend": 300, ...}}
+
+DEFAULT_REGION is the region a download gets when it is sent none.
 """
 
-import html
-import re
+import asyncio
+import base64
 import time
 
 import httpx
 
+import convert
+import fetch
+import group
+import picture
+from refused import Refused
+
 # The Belgian and southern Dutch coast, EPSG:3035, easting first: minx, miny, maxx, maxy.
 DEFAULT_REGION = [3797132.0, 3137432.0, 3965925.0, 3291676.0]
-
-# A whole layer can be many megabytes, so the read is allowed to take minutes.
-TIMEOUT = httpx.Timeout(300, connect=20)
-
-JAVA_EXCEPTION_NAME = re.compile(r"^[\w.]+Exception: ")
-EXCEPTION_TEXT = re.compile(r"<(?:\w+:)?ExceptionText>(.*?)</(?:\w+:)?ExceptionText>", re.DOTALL)
-# The way WMS 1.1.1 wraps its reason: <ServiceException code="LayerNotDefined">...</ServiceException>.
-# The space or ">" after the tag name keeps the outer <ServiceExceptionReport> from matching.
-SERVICE_EXCEPTION = re.compile(r"<ServiceException(?:\s[^>]*)?>(.*?)</ServiceException>", re.DOTALL)
-
-# How each source is named at the start of a sentence on the panel.
-SERVER_NAMES = {"emodnet": "EMODnet", "geoserver": "The team GeoServer"}
-
-LOGIN_REFUSED = ("The team GeoServer refused the helper's login (401). Check GEOSERVER_USER and "
-                 + "GEOSERVER_PASSWORD in Voice/.env, then recreate the search container.")
-
-
-class Refused(Exception):
-    """A layer that cannot be downloaded, with the HTTP status and a sentence saying why."""
-
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
-        self.message = message
-
-
-def server_name(layer: dict) -> str:
-    """The layer's server as the start of a sentence: "EMODnet" or "The team GeoServer"."""
-    return SERVER_NAMES[layer["source"]]
-
-
-def held_back_sentence(title: str, matched, sent: int) -> str:
-    """A sentence when the server has more shapes in the region than it sent, or "" when it sent them all.
-
-    A WFS answer says how many shapes matched ("numberMatched"). A server set to send at most
-    so many shapes per answer sends fewer, and the rest would be missing from the layer.
-    "unknown" or a missing number says nothing, so it gives "".
-    """
-    if isinstance(matched, bool) or not isinstance(matched, int):
-        return ""
-    if matched <= sent:
-        return ""
-    return (title + ": the server has " + str(matched) + " shapes in this region but sent only " + str(sent)
-            + ", so " + str(matched - sent) + " are missing from the layer.")
-
-
-def features_of(collection: dict) -> list:
-    """The shapes of a GeoJSON FeatureCollection, or [] when it holds none."""
-    features = collection.get("features")
-    if not isinstance(features, list):
-        return []
-    return features
-
-
-def server_reason(body: str) -> str:
-    """The reason in a GeoServer error, as ": <reason>.", or "." when it gave none.
-
-    GeoServer wraps its reason in XML (<ows:ExceptionText>...</ows:ExceptionText>); only the
-    reason is kept, so the answer reads as a sentence on the panel.
-    """
-    found = EXCEPTION_TEXT.search(body)
-    if found is None:
-        found = SERVICE_EXCEPTION.search(body)
-    if found is None:
-        return "."
-    # The reason is XML text, so "&amp;" in it is "&".
-    reason = html.unescape(" ".join(found.group(1).split()))
-    reason = JAVA_EXCEPTION_NAME.sub("", reason)
-    return ": " + reason[:200] + "."
-
-
-async def get_shapes(client: httpx.AsyncClient, layer: dict, title: str, region: list[float]) -> dict:
-    """Ask a layer's WFS for every shape that touches the region, as GeoJSON in EPSG:3035.
-
-    The region's projection is written "EPSG:3035", which GeoServer reads easting first.
-    The "urn:ogc:def:crs:EPSG::3035" spelling would swap the two numbers of every point.
-    The same request works on EMODnet and on the team GeoServer (checked 2026-10-27).
-
-    Raises:
-        Refused: 504 when the server is too slow, 502 when it cannot be reached, refuses the
-            login or sends no GeoJSON.
-    """
-    bbox = ",".join(format(value, ".2f") for value in region) + ",EPSG:3035"
-    params = {
-        "service": "WFS",
-        "version": "2.0.0",
-        "request": "GetFeature",
-        "typeNames": layer["wfs_name"],
-        "outputFormat": "application/json",
-        "srsName": "EPSG:3035",
-        "bbox": bbox,
-    }
-    server = server_name(layer)
-    try:
-        response = await client.get(layer["wfs_url"], params=params, headers={"User-Agent": "auggis-voice"})
-    except httpx.TimeoutException:
-        raise Refused(504, server + " did not send " + title + " in time; try again in a minute.")
-    except httpx.HTTPError as exc:
-        raise Refused(502, server + " could not be reached for " + title + " (" + type(exc).__name__ + ").")
-
-    if response.status_code == 401:
-        raise Refused(502, LOGIN_REFUSED)
-    if response.status_code != 200:
-        raise Refused(502, server + " answered " + str(response.status_code) + " for " + title
-                      + server_reason(response.text))
-    try:
-        collection = response.json()
-    except ValueError:
-        raise Refused(502, server + " sent something other than shapes for " + title + server_reason(response.text))
-    if not isinstance(collection, dict):
-        raise Refused(502, server + " sent something other than shapes for " + title + ".")
-    return collection
-
-
-def refuse_geoserver(layer: dict, title: str) -> None:
-    """Refuse a team GeoServer layer here: it needs the login, so it goes through geoserver.download_layer."""
-    if layer["source"] != "emodnet":
-        raise Refused(422, title + " is on the team GeoServer, which geoserver.download_layer downloads.")
-
-
-async def timed(job) -> tuple:
-    """Wait for a job and say how long it took, in milliseconds."""
-    started = time.perf_counter()
-    result = await job
-    return result, round((time.perf_counter() - started) * 1000)
-
-
-async def download(layer: dict, region: list[float]) -> dict:
-    """Download one catalogue layer's shapes for a region, as the GeoJSON its server sends.
-
-    Nothing is kept: every call asks EMODnet again.
-
-    Args:
-        layer: The layer's catalogue entry.
-        region: [minx, miny, maxx, maxy] in EPSG:3035.
-
-    Returns:
-        download_shapes's answer.
-
-    Raises:
-        Refused: For a layer that is not shapes, a region with nothing in it, or EMODnet failing.
-            A picture goes to picture.download_picture instead.
-    """
-    started = time.perf_counter()
-    title = layer["spoken"]
-
-    refuse_geoserver(layer, title)
-    kind = layer.get("kind", "unknown")
-    if kind == "unknown":
-        raise Refused(422, title + ": its server did not list its shapes when the layer list was loaded, "
-                      + "so it cannot be downloaded until the search service restarts.")
-    if kind != "shapes":
-        raise Refused(422, title + " is a " + kind + ", not a shape layer.")
-
-    async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
-        return await download_shapes(client, layer, title, region, started)
 
 
 async def download_shapes(client: httpx.AsyncClient, layer: dict, title: str, region: list[float],
                           started: float) -> dict:
-    """Download a shape layer's GeoJSON for the region.
+    """Download a shape layer and its legend at the same time, and build its entry.
 
     Args:
         client: An open HTTP client; for the team GeoServer it carries the login.
-        layer: Where the layer is: "source", "wfs_name" and "wfs_url".
+        layer: Where the layer is: "source", "name" and "url" (its WMS, for the legend),
+            "wfs_name" and "wfs_url" (for the shapes).
         title: The layer's spoken name.
         region: [minx, miny, maxx, maxy] in EPSG:3035.
         started: When the whole download started (time.perf_counter), for the total time.
 
     Returns:
-        {"kind": "shapes", "title", "geojson": the FeatureCollection as the server sent it,
-         "features": how many shapes it holds, "matched", "held_back" (a sentence when the
-         server sent fewer shapes than it matched, else "") and "timings_ms"}
-
-    Raises:
-        Refused: 422 when nothing of the layer lies in the region.
+        build_entry's answer plus "kind" ("shapes"), "title", "matched", "held_back" (a sentence
+        when the server sent fewer shapes than it matched, else "") and "timings_ms".
     """
-    asked = time.perf_counter()
-    collection = await get_shapes(client, layer, title, region)
-    shapes_ms = round((time.perf_counter() - asked) * 1000)
+    (collection, shapes_ms), (legend, legend_ms) = await asyncio.gather(
+        fetch.timed(fetch.get_shapes(client, layer, title, region)),
+        fetch.timed(fetch.get_legend(client, layer)),
+    )
 
-    features = features_of(collection)
-    if not features:
-        raise Refused(422, "Nothing from " + title + " lies in this region.")
+    rules = None
+    if legend:
+        rules = legend[0].get("rules")
 
+    converting = time.perf_counter()
+    result = convert.build_entry(title, collection, rules, region, layer["source"])
+    result["kind"] = "shapes"
+    result["title"] = title
     # GeoServer can be set to send at most so many shapes; held_back says when it did.
-    matched = collection.get("numberMatched")
+    result["matched"] = collection.get("numberMatched")
+    result["held_back"] = convert.held_back_sentence(title, result["matched"], result["features"])
+    result["timings_ms"] = {
+        "shapes": shapes_ms,
+        "legend": legend_ms,
+        "convert": round((time.perf_counter() - converting) * 1000),
+        "total": round((time.perf_counter() - started) * 1000),
+    }
+    return result
+
+
+async def download_members(client: httpx.AsyncClient, title: str, to_fetch: list[dict], skipped_members: list[dict],
+                           region: list[float], source: str, started: float) -> dict:
+    """Download the shapes of a group's members, a few at a time, and merge them into one entry.
+
+    Args:
+        client: An open HTTP client; for the team GeoServer it carries the login.
+        title: The group's spoken name.
+        to_fetch: [{"name", "title", "rules", "layer"}], where "layer" says where the
+            member's shapes are ("source", "wfs_name", "wfs_url").
+        skipped_members: The members already left out, [{"name", "title", "reason"}]. A
+            member whose download fails is added to it.
+        region: [minx, miny, maxx, maxy] in EPSG:3035.
+        source: "emodnet" or "geoserver", which the name ends with.
+        started: When the whole download started (time.perf_counter), for the total time.
+
+    Returns:
+        emodnet.download_group's answer.
+    """
+    limit = asyncio.Semaphore(fetch.AT_ONCE)
+    jobs = []
+    for member in to_fetch:
+        jobs.append(fetch.fetch_member(client, limit, member, region))
+    shapes_started = time.perf_counter()
+    answers = await asyncio.gather(*jobs)
+    shapes_ms = round((time.perf_counter() - shapes_started) * 1000)
+
+    downloaded = []
+    for member, answer in zip(to_fetch, answers):
+        if isinstance(answer, Refused):
+            skipped_members.append({"name": member["name"], "title": member["title"], "reason": answer.message})
+            continue
+        member["collection"] = answer
+        downloaded.append(member)
+    if not downloaded:
+        raise Refused(502, "None of the " + str(len(to_fetch)) + " layers in " + title + " could be downloaded: "
+                      + skipped_members[-1]["reason"])
+
+    converting = time.perf_counter()
+    result = group.build_group_entry(title, downloaded, region, source)
+    result["kind"] = "group"
+    result["title"] = title
+    result["matched"] = None
+    result["skipped_members"] = skipped_members
+    result["timings_ms"] = {
+        "shapes": shapes_ms,
+        "convert": round((time.perf_counter() - converting) * 1000),
+        "total": round((time.perf_counter() - started) * 1000),
+    }
+    return result
+
+
+async def fetch_picture(client: httpx.AsyncClient, layer: dict, title: str, region: list[float],
+                        started: float) -> dict:
+    """Ask for a layer's picture of the region, check it is not empty, and build its answer.
+
+    Args:
+        client: An open HTTP client; for the team GeoServer it carries the login.
+        layer: Where the layer is: "source", "name" and "url" (its WMS).
+        title: The layer's spoken name.
+        region: [minx, miny, maxx, maxy] in EPSG:3035.
+        started: When the whole download started (time.perf_counter), for the total time.
+
+    Returns:
+        emodnet.download_picture's answer.
+    """
+    width, height = picture.picture_size(region)
+    asked = time.perf_counter()
+    png = await fetch.get_picture(client, layer, title, region, width, height)
+    picture_ms = round((time.perf_counter() - asked) * 1000)
+
+    checking = time.perf_counter()
+    try:
+        empty = picture.is_empty(png)
+    except (OSError, ValueError):
+        raise Refused(502, fetch.server_name(layer) + " sent a picture of " + title + " that cannot be read.")
+    # A layer the server draws only closer in, such as EUSeaMap's EUNIS 2019 map (shapes in
+    # this region, but a scale limit of 1:500 000), also comes back fully see-through.
+    if empty:
+        raise Refused(422, "Nothing from " + title + " lies in this region: its picture is empty. "
+                      + "(A layer the server draws only when zoomed in further comes back empty too.)")
+
+    key = picture.raster_key(layer)
     return {
-        "kind": "shapes",
+        "kind": "picture",
+        "layer": picture.raster_entry(title, key, region, layer["source"]),
         "title": title,
-        "geojson": collection,
-        "features": len(features),
-        "matched": matched,
-        "held_back": held_back_sentence(title, matched, len(features)),
+        "key": key,
+        "width": width,
+        "height": height,
+        "bytes": len(png),
+        "png_base64": base64.b64encode(png).decode("ascii"),
         "timings_ms": {
-            "shapes": shapes_ms,
+            "picture": picture_ms,
+            "check": round((time.perf_counter() - checking) * 1000),
             "total": round((time.perf_counter() - started) * 1000),
         },
     }
