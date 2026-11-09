@@ -1,0 +1,18 @@
+{"Legend": [{
+  "layerName": "NS_Wind_Farms_Implemented",
+  "title": "Generated Layer - NS_Wind_Farms_Implemented",
+  "rules": [  {
+    "name": "rule1",
+    "title": "Gray Polygon with Black Outline",
+    "abstract": "A polygon with a gray fill and a 1 pixel black outline",
+    "symbolizers": [{"Polygon":     {
+      "stroke": "#000000",
+      "stroke-width": "1",
+      "stroke-opacity": "1",
+      "stroke-linecap": "butt",
+      "stroke-linejoin": "miter",
+      "fill": "#AAAAAA",
+      "fill-opacity": "1.0"
+    }}]
+  }]
+}]}

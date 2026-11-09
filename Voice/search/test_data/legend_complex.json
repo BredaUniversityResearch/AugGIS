@@ -1,0 +1,10 @@
+{"Legend": [{
+  "layerName": "fishingdredges",
+  "title": "Average MW Fishing hours: Dredges",
+  "rules": [
+    {"name": "band2", "title": "> 0 <= 1", "filter": "[mw_fshn > '0' AND mw_fshn <= '1']",
+     "symbolizers": [{"Polygon": {"fill": "#C8F760", "fill-opacity": "1"}}]},
+    {"name": "band3", "title": "> 1 <= 2", "filter": "[mw_fshn > '1' AND mw_fshn <= '2']",
+     "symbolizers": [{"Polygon": {"fill": "#8FF041", "fill-opacity": "1"}}]}
+  ]
+}]}

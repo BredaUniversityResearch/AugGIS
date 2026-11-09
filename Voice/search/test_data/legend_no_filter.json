@@ -1,0 +1,11 @@
+{"Legend": [{
+  "layerName": "aggregateareas",
+  "title": "Aggregate extraction areas",
+  "rules": [
+    {"name": "fill", "title": "Aggregate areas",
+     "symbolizers": [{"Polygon": {"stroke": "#7A5230", "stroke-opacity": "1.0", "fill": "#C8A27A", "fill-opacity": "0.5"}}]},
+    {"name": "hatch", "title": "Aggregate areas hatch",
+     "symbolizers": [{"Polygon": {"stroke": "#7A5230", "stroke-opacity": "1.0",
+                                  "graphic-fill": {"graphics": [{"mark": "shape://slash", "stroke": "#7A5230"}]}}}]}
+  ]
+}]}

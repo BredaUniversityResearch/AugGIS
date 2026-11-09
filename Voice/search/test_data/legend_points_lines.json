@@ -1,0 +1,13 @@
+{"Legend": [{
+  "layerName": "mixed",
+  "title": "Points and lines",
+  "rules": [
+    {"name": "Active", "title": "Active", "filter": "[status = 'Active']",
+     "symbolizers": [{"Line": {"stroke": "#000000", "stroke-width": "2.5", "stroke-opacity": "1.0"}},
+                     {"Line": {"stroke": "#007800", "stroke-width": "1", "stroke-opacity": "1.0"}}]},
+    {"name": "Operational", "title": "Operational", "filter": "[current_status = 'Operational']",
+     "symbolizers": [{"Point": {"size": "20", "graphics": [{"external-graphic-url": "https://example.org/icon.png"}]}}]},
+    {"name": "Removed", "title": "Removed", "filter": "[current_status = 'Removed']",
+     "symbolizers": [{"Point": {"size": "7", "graphics": [{"mark": "circle", "fill": "#8284B8", "fill-opacity": "0.8"}]}}]}
+  ]
+}]}

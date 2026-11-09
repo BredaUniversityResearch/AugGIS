@@ -1,0 +1,14 @@
+{"Legend": [{
+  "layerName": "windfarmspoly",
+  "title": "Wind Farms (Polygons)",
+  "rules": [
+    {"name": "Approved", "title": "Approved", "filter": "[status = 'Approved']",
+     "symbolizers": [{"Polygon": {"stroke": "#009BB8", "stroke-width": "0.26", "stroke-opacity": "1.0",
+                                  "fill": "#85E2EC", "fill-opacity": "0.2"}}]},
+    {"name": "Production", "title": "Production", "filter": "[status = 'Production']",
+     "symbolizers": [{"Polygon": {"stroke": "#B87500", "stroke-width": "0.26", "stroke-opacity": "1.0",
+                                  "fill": "#E6B774", "fill-opacity": "0.2"}}]},
+    {"name": "Labels", "title": "Labels",
+     "symbolizers": [{"Text": {"label": "[name]", "fill": "#000000"}}]}
+  ]
+}]}
