@@ -1,0 +1,11 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {"type": "Feature", "id": "platforms.1",
+   "geometry": {"type": "MultiPoint", "coordinates": [[3850000, 3200000], [4500000, 3200000]]},
+   "properties": {"name": "Platform A", "current_status": "Operational"}},
+  {"type": "Feature", "id": "platforms.2",
+   "geometry": {"type": "Point", "coordinates": [3860000, 3210000]},
+   "properties": {"name": "Platform B", "current_status": "Removed"}}
+ ]
+}

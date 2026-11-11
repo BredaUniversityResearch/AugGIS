@@ -1,0 +1,11 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {"type": "Feature", "id": "pipelines.1",
+   "geometry": {"type": "MultiLineString", "coordinates": [
+     [[3800000, 3140000], [3900000, 3200000]],
+     [[3900000, 3200000], [3950000, 3250000], [3960000, 3260000]]
+   ]},
+   "properties": {"name": "Pipe 1", "status": "Active"}}
+ ]
+}
