@@ -46,7 +46,6 @@ public class VoiceRecorder : MonoBehaviour
 			return Time.time - m_startTime;
 		}
 	}
-	public int MaxSeconds => m_maxSeconds;
 
 	private void Start()
 	{
@@ -84,7 +83,7 @@ public class VoiceRecorder : MonoBehaviour
 		}
 	}
 
-	public void StartRecording()
+	private void StartRecording()
 	{
 		if (m_state != EVoiceRecorderState.Idle)
 		{
@@ -112,7 +111,7 @@ public class VoiceRecorder : MonoBehaviour
 		SetState(EVoiceRecorderState.Recording);
 	}
 
-	public void StopAndSend()
+	private void StopAndSend()
 	{
 		if (m_state != EVoiceRecorderState.Recording)
 		{
