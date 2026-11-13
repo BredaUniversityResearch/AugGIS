@@ -5,8 +5,9 @@ using UnityEngine;
 /// The voice panel inside a session. One Record toggle sends a spoken sentence to the interface,
 /// which decides whether it asks to show or hide layers on the map, to search the online
 /// catalogue, or to download a layer found earlier, which is done on the helper and never sent
-/// here. The panel applies the changes and adds the sentence and its answer to the conversation
-/// list, which shows what was found per map server and the download's line beside it.
+/// here. The panel applies the changes and adds the sentence and its answer to the conversation.
+/// The Details toggle widens the panel to the right with a drawer listing what each sentence did
+/// (searches with every layer found, downloads, map changes) and the map servers it reads.
 /// </summary>
 [RequireComponent(typeof(VoiceRecorder))]
 [RequireComponent(typeof(VoiceClient))]
@@ -31,12 +32,26 @@ public class VoiceMenu : MonoBehaviour
 	[SerializeField]
 	private VoiceConversationView m_conversationView;
 
+	[SerializeField]
+	private CustomXRToggle m_detailsToggle;
+
+	[SerializeField]
+	private VoiceDetailsView m_details;
+
+	// How much wider the panel gets when the details drawer opens, in canvas units.
+	[SerializeField]
+	private float m_detailsWidth = 600f;
+
 	private VoiceRecorder m_recorder;
 	private VoiceClient m_client;
 	private float m_sendStartTime;
 
 	// The words of the sentence being sent, for when the interface sends them and then fails.
 	private string m_pendingTranscript;
+
+	private RectTransform m_panelRect;
+	private float m_closedWidth;
+	private int m_turnCount;
 
 	private void Awake()
 	{
@@ -46,6 +61,18 @@ public class VoiceMenu : MonoBehaviour
 		m_recordToggle.OnPressOn.AddListener(OnRecordToggled);
 		m_recordToggle.OnPressOff.AddListener(OnRecordToggled);
 		m_newConversationButton.OnPress.AddListener(OnNewConversationPressed);
+		m_detailsToggle.OnPressOn.AddListener(OnDetailsToggled);
+		m_detailsToggle.OnPressOff.AddListener(OnDetailsToggled);
+		m_details.SourcesOpened += OnSourcesOpened;
+
+		m_panelRect = GetComponent<RectTransform>();
+		m_closedWidth = m_panelRect.sizeDelta.x;
+	}
+
+	// In Start, not Awake: the drawer has to have run its own Awake before it is switched off.
+	private void Start()
+	{
+		SetDetailsOpen(false);
 	}
 
 	private void OnEnable()
@@ -56,6 +83,7 @@ public class VoiceMenu : MonoBehaviour
 		m_client.ResponseReceived += OnResponseReceived;
 		m_client.Failed += OnSendFailed;
 		m_client.HealthChecked += OnHealthChecked;
+		m_client.HealthReceived += m_details.ShowHealth;
 
 		m_recordLabel.text = "Record";
 		m_statusText.text = "";
@@ -71,6 +99,7 @@ public class VoiceMenu : MonoBehaviour
 		m_client.ResponseReceived -= OnResponseReceived;
 		m_client.Failed -= OnSendFailed;
 		m_client.HealthChecked -= OnHealthChecked;
+		m_client.HealthReceived -= m_details.ShowHealth;
 
 		// Switching off drops a request under way (see VoiceClient.OnDisable), so its answer never comes.
 		// A recording carries on while the panel is hidden, so its turn stays for when it is sent.
@@ -118,6 +147,8 @@ public class VoiceMenu : MonoBehaviour
 
 		m_client.StartNewConversation();
 		m_conversationView.Clear();
+		m_details.Clear();
+		m_turnCount = 0;
 		m_statusText.text = "New conversation.";
 	}
 
@@ -153,25 +184,32 @@ public class VoiceMenu : MonoBehaviour
 	private void OnTranscriptReceived(string a_transcript)
 	{
 		m_pendingTranscript = a_transcript;
-		m_conversationView.ShowPendingWords($"<noparse>{a_transcript}</noparse>");
+		m_conversationView.ShowPendingWords(VoiceText.Plain(a_transcript));
 	}
 
 	private void OnResponseReceived(VoiceResponse a_response)
 	{
 		if (string.IsNullOrWhiteSpace(a_response.transcript))
 		{
-			m_conversationView.FinishPendingTurn(VoiceTurn.Answered(a_response, null));
+			FinishTurn(VoiceTurn.Answered(a_response, null));
 			return;
 		}
 
-		string applied = VoiceLayerCommands.Apply(a_response, m_client.CommandableLayers());
-		m_conversationView.FinishPendingTurn(VoiceTurn.Answered(a_response, applied));
+		// The change is kept on the helper until a yes, so nothing is applied now. The interface sends no operations then.
+		if (a_response.IsWaitingForYesOrNo)
+		{
+			FinishTurn(VoiceTurn.Answered(a_response, "nothing yet, waiting for a yes or no"));
+			return;
+		}
+
+		string applied = VoiceLayerCommands.Apply(a_response, VoiceLayerCommands.CommandableLayers());
+		FinishTurn(VoiceTurn.Answered(a_response, applied));
 	}
 
 	private void OnSendFailed(string a_message)
 	{
 		// Only a sentence's send can fail, so the error goes in that sentence's turn and stays with it.
-		m_conversationView.FinishPendingTurn(VoiceTurn.Failed(m_pendingTranscript, a_message));
+		FinishTurn(VoiceTurn.Failed(m_pendingTranscript, a_message));
 		// A failure is the moment to find out which service is missing.
 		m_client.CheckHealth();
 	}
@@ -179,5 +217,39 @@ public class VoiceMenu : MonoBehaviour
 	private void OnHealthChecked(string a_line)
 	{
 		m_healthText.text = a_line;
+	}
+
+	private void FinishTurn(VoiceTurn a_turn)
+	{
+		m_turnCount++;
+		m_conversationView.FinishPendingTurn(a_turn, m_turnCount);
+		m_details.AddTurn(a_turn, m_turnCount);
+	}
+
+	private void OnDetailsToggled()
+	{
+		SetDetailsOpen(m_detailsToggle.IsSelected);
+	}
+
+	private void OnSourcesOpened()
+	{
+		m_client.CheckHealth();
+	}
+
+	// The panel grows to the right only: the pivot moves so the left edge, with the conversation and
+	// Record, stays where it is, and the follow behaviour, which moves the pivot, does not notice.
+	private void SetDetailsOpen(bool a_open)
+	{
+		m_details.gameObject.SetActive(a_open);
+		m_detailsToggle.IsSelected = a_open;
+
+		float width = m_closedWidth;
+		if (a_open)
+		{
+			width = m_closedWidth + m_detailsWidth;
+		}
+		float pivotX = m_closedWidth / 2f / width;
+		m_panelRect.pivot = new Vector2(pivotX, m_panelRect.pivot.y);
+		m_panelRect.sizeDelta = new Vector2(width, m_panelRect.sizeDelta.y);
 	}
 }
