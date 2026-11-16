@@ -22,21 +22,35 @@ few search words are about.
     POST /download {"source": "emodnet", "name": "windfarmspoly",
                     "region": [3797132, 3137432, 3965925, 3291676]}
 
-    200 -> {"kind": "shapes", "title": "Wind Farms (Polygons)", "source": "emodnet",
-            "name": "windfarmspoly", "region": [...], "geojson": <the shapes as the server sent them>,
-            "features": 48, "matched": 48, "held_back": "", "timings_ms": {"shapes": 900, "total": 910}}
+    200 -> {"kind": "shapes", "layer": <one config.json vector layer entry>,
+            "title": "Wind Farms (Polygons)", "source": "emodnet", "name": "windfarmspoly",
+            "region": [...], "features": 48, "objects": 51, "skipped": 0, "matched": 48,
+            "held_back": "", "geometry": "polygons",
+            "colours": "legend", "timings_ms": {"shapes": 900, "legend": 300, "convert": 5, "total": 910}}
 
-    A picture layer, a layer group, or any layer with "as_picture": true, comes back as the
-    PNG its server draws: "kind": "picture", "width", "height", "bytes", "png_base64". The
-    PNG is in the JSON as base64 so that one answer holds the whole layer and this service
-    keeps nothing.
+    A layer group ("powercables") is merged into one vector entry, one type per member:
+    "kind": "group", plus "geometry", "members" (what each member gave) and "skipped_members".
+
+    A picture layer, or any layer with "as_picture": true, comes back as a raster entry and
+    its PNG: "kind": "picture", "layer": <one config.json raster layer entry>, "key",
+    "width", "height", "bytes", "png_base64". The PNG is in the JSON as base64 so that one
+    answer holds the whole layer and this service keeps nothing.
 
     A team GeoServer layer ("source": "geoserver", "name": "northsee:NS_Pipelines") is asked
     what it is first (one DescribeLayer) and then downloaded the same way, with the login
     from GEOSERVER_USER / GEOSERVER_PASSWORD; its answer also has "served_as" ("WFS", "WCS",
-    "WMS" or "group of 4").
+    "WMS" or "group of 4") and its names end in "(team GeoServer)".
 
     422 -> {"error": "Nothing from Route Density (EMSA) ... lies in this region: its picture is empty. ..."}
+
+    POST /measure  {"op": "overlap", "a": {"source": "emodnet", "name": "windfarmspoly"},
+                    "b": {"source": "emodnet", "name": "natura2000"}, "region": [...]}
+
+    200 -> {"op": "overlap", "value": 55.62, "unit": "km²", "line": "<one sentence for the panel>",
+            "details": [<names of the shapes involved>], "took_ms": 1200}
+
+    Informative questions about one or two layers in the region (area, length, count, overlap,
+    inside, distance), measured with Shapely in EPSG:3035 metres. Nothing changes on the map.
 
     GET  /health   whether the list is loaded and prepared, and what each server gave
 
@@ -60,9 +74,11 @@ from pydantic import BaseModel
 import area
 import catalogue
 import download
+import emodnet
 import geoserver
 import matching
-import picture
+import measure
+from refused import Refused
 
 MAX_PER_SERVER = 25
 
@@ -77,6 +93,8 @@ class State:
     by_id: dict[str, dict] = {}
     # Keyed by (source, name), the way a download names its layer.
     by_name: dict[tuple[str, str], dict] = {}
+    # Keyed by (server address, name), the way a group's legend names its members.
+    by_server: dict[tuple[str, str], dict] = {}
     version: str = ""
     counts: dict = {}
     problem: str = ""
@@ -99,6 +117,25 @@ def layers_by_name(layers: list[dict]) -> dict[tuple[str, str], dict]:
         elif layer["kind"] == "shapes" and by_name[key]["kind"] != "shapes":
             by_name[key] = layer
     return by_name
+
+
+def layers_by_server(layers: list[dict]) -> dict[tuple[str, str], dict]:
+    """Index the EMODnet layers by (server address, name), and by name without its workspace.
+
+    A name without its workspace can belong to two layers on one server; the one kept is the
+    first that can be downloaded as shapes, as in layers_by_name.
+    """
+    by_server = {}
+    for layer in layers:
+        if layer["source"] != "emodnet":
+            continue
+        keys = [(layer["url"], layer["name"]), (layer["url"], layer["name"].split(":")[-1])]
+        for key in keys:
+            if key not in by_server:
+                by_server[key] = layer
+            elif layer["kind"] == "shapes" and by_server[key]["kind"] != "shapes":
+                by_server[key] = layer
+    return by_server
 
 
 def kind_counts(layers) -> dict[str, int]:
@@ -133,6 +170,7 @@ async def prepare() -> None:
 
         state.by_id = index.by_id
         state.by_name = layers_by_name(layers)
+        state.by_server = layers_by_server(layers)
         state.version = catalogue.version_of(layers)
         state.counts = counts
         state.problem = ""
@@ -169,6 +207,25 @@ class DownloadRequest(BaseModel):
     region: list[float] | None = None
     # Download the layer as the server draws it (a PNG) even when it has shapes.
     as_picture: bool = False
+
+
+class LayerName(BaseModel):
+    source: str = "emodnet"
+    name: str = ""
+    # Or the layer's name as it shows on the map, "Wind Farms (Polygons) (EMODnet)": a layer the
+    # helper downloaded keeps its spoken title and its server in its name.
+    map_name: str = ""
+
+
+class MeasureRequest(BaseModel):
+    # One of measure.OPS: area, length, count, overlap, inside, distance, against.
+    op: str
+    a: LayerName
+    b: LayerName | None = None
+    # For "against": the layers to compare a with.
+    others: list[LayerName] = []
+    # [minx, miny, maxx, maxy] in EPSG:3035. Left out, it is download.DEFAULT_REGION.
+    region: list[float] | None = None
 
 
 def not_ready() -> JSONResponse:
@@ -259,7 +316,7 @@ def region_problem(region: list[float]) -> str:
 
 @app.post("/download")
 async def download_layer(request: DownloadRequest):
-    """Download one layer from the list for a region, as the file its server sends."""
+    """Download one layer from the list for a region, as one AugGIS layer entry."""
     if state.index is None:
         return not_ready()
 
@@ -284,17 +341,12 @@ async def download_layer(request: DownloadRequest):
             log.info("download %s:%s refused before fetching (422): %s", request.source, request.name, message)
             return JSONResponse({"error": message}, status_code=422)
 
-    is_picture = request.as_picture or layer["kind"] == "picture"
-    # A group comes as the picture its server draws of all its members.
-    is_group = layer["kind"] == "group"
     try:
         if layer["source"] == "geoserver":
-            result = await geoserver.download_layer(layer, region, request.as_picture)
-        elif is_picture or is_group:
-            result = await picture.download_picture(layer, region)
+            result = await geoserver.download_layer(layer, region, request.as_picture, state.by_name)
         else:
-            result = await download.download(layer, region)
-    except download.Refused as refused:
+            result = await emodnet.download_layer(layer, region, request.as_picture, state.by_server)
+    except Refused as refused:
         log.info("download %s:%s refused (%d): %s", request.source, request.name, refused.status, refused.message)
         return JSONResponse({"error": refused.message}, status_code=refused.status)
 
@@ -302,7 +354,8 @@ async def download_layer(request: DownloadRequest):
         log.info("download %s:%s -> picture %dx%d, %d bytes (%d ms)", request.source, request.name,
                  result["width"], result["height"], result["bytes"], result["timings_ms"]["total"])
     else:
-        log.info("download %s:%s -> %d shapes (%d ms)", request.source, request.name, result["features"],
+        log.info("download %s:%s -> %s, %d shapes, %d objects, colours %s (%d ms)", request.source, request.name,
+                 result["kind"], result["features"], result["objects"], result["colours"],
                  result["timings_ms"]["total"])
         if result["held_back"]:
             log.warning("download %s:%s held back: %s", request.source, request.name, result["held_back"])
@@ -310,3 +363,51 @@ async def download_layer(request: DownloadRequest):
     answer = {"kind": result["kind"], "source": layer["source"], "name": layer["name"], "region": region}
     answer.update(result)
     return answer
+
+
+def layer_named(named: LayerName) -> dict | None:
+    """The catalogue entry a measure names, by (source, name) or by its name on the map."""
+    if not named.map_name:
+        return state.by_name.get((named.source, named.name))
+    wanted = named.map_name.strip().lower()
+    for layer in state.by_name.values():
+        if measure.title_of(layer).lower() == wanted:
+            return layer
+    return None
+
+
+@app.post("/measure")
+async def measure_layers(request: MeasureRequest):
+    """Answer a question about one or two layers in the region, in one sentence (measure.py)."""
+    if state.index is None:
+        return not_ready()
+
+    region = download.DEFAULT_REGION
+    if request.region is not None:
+        region = request.region
+    problem = region_problem(region)
+    if problem:
+        return JSONResponse({"error": problem}, status_code=400)
+
+    layers = []
+    for named in [request.a, request.b] + list(request.others):
+        if named is None:
+            layers.append(None)
+            continue
+        layer = layer_named(named)
+        if layer is None:
+            shown = named.map_name
+            if not shown:
+                shown = named.source + " " + named.name
+            message = "no layer called " + repr(shown) + " in the layer list"
+            return JSONResponse({"error": message}, status_code=404)
+        layers.append(layer)
+
+    try:
+        result = await measure.measure_layers(request.op, layers[0], layers[1], region, layers[2:])
+    except Refused as refused:
+        log.info("measure %s refused (%d): %s", request.op, refused.status, refused.message)
+        return JSONResponse({"error": refused.message}, status_code=refused.status)
+
+    log.info("measure %s -> %s %s (%d ms)", request.op, result["value"], result["unit"], result["took_ms"])
+    return result
