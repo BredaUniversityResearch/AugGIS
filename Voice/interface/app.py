@@ -7,6 +7,8 @@ and what was found in the online layer catalogue.
         audio         the WAV file, 16 kHz mono PCM (or `text`, the sentence typed)
         layers        JSON array of the names of the layers on the map
         conversation  the "conversation" object from the previous answer, or {} to start
+        shown         optional, JSON array of the names of the layers that are on right now,
+                      so an undo puts back the real earlier state
         trim          optional, "false" turns the silence filter off
         region        optional, "minx,miny,maxx,maxy" in EPSG:3035, the session's region, for a
                       download. Left out, the Belgian coast box 3797132,3137432,3965925,3291676
@@ -18,18 +20,32 @@ and what was found in the online layer catalogue.
                                "name": "balticline:BS_Wind_Farms", "meaning": 0.835}, ...],
                 "emodnet": [...]},
       "reply": "I hid Bathymetry and found wind farm layers for the Baltic Sea ...",
+      "kind": "done",
+      "turn": 4,
+      "choices": [],
+      "understood": "",
+      "follows": null,
       "downloads": [],
+      "measures": [],
       "searches": [{"query": "wind farms", "nothing_close": false}],
-      "conversation": {"chat_key": "...", "found": [{"id": "G129", "meaning": 0.835}], "version": "..."},
+      "conversation": {"id": "..."},
       "problems": [],
-      "timings_ms": {"stt": 650, "llm": 5400, "download": 0, "total": 6100}
+      "timings_ms": {"stt": 650, "llm": 5400, "download": 0, "measure": 0, "total": 6100}
     }
+
+    "kind" says what the turn was: "done", "follow-up" (builds on turn "follows", read as
+    "understood"), "confirm" (nothing changed, the change waits for a yes or no), "confirmed",
+    "cancelled", "clarify" (a question back, with "choices"), "undone", "measured" or "failed".
+    A measure ("how much of the wind farms lies in Natura 2000") changes nothing on the map:
+        "measures": [{"ok": true, "op": "overlap", "a": "Wind Farms (Polygons)", "b": "Natura 2000",
+                      "value": 55.62, "unit": "km²", "line": "55.62 km² of ...", "details": [...],
+                      "took_ms": 1200}]
 
     A sentence such as "download the first one" downloads one layer a search found, here on
     the helper, and throws it away. "downloads" then holds its result, counts and one line:
         [{"ok": true, "source": "emodnet", "name": "windfarmspoly", "title": "Wind Farms (Polygons)",
-          "kind": "shapes", "features": 48,
-          "line": "Downloaded Wind Farms (Polygons) (Human Activities, EMODnet) on the helper: 48 shapes.",
+          "kind": "shapes", "features": 48, "objects": 51,
+          "line": "Downloaded Wind Farms (Polygons) (Human Activities, EMODnet) on the helper: 48 shapes, 51 objects.",
           "took_ms": 900}]
     and "reply" is that line. A refusal is "ok": false with its sentence as the line. The
     download's time is in timings_ms "download", not in "llm".
@@ -125,10 +141,16 @@ async def health():
                 out[name] = f"unreachable ({type(exc).__name__})"
 
         # The search service is only ready once it has fetched and prepared the layer list.
+        # Its answer also names each map server and how many layers it gave, for the panel's sources.
         try:
             r = await client.get(f"{conversation.SEARCH_URL}/health")
-            search_ready = r.status_code < 400 and r.json().get("ready") is True
+            search_health = r.json()
+            search_ready = r.status_code < 400 and search_health.get("ready") is True
             out["search"] = "ok" if search_ready else "preparing the layer list"
+            out["sources"] = search_health.get("servers", {})
+            out["catalogue_layers"] = search_health.get("layers", 0)
+            out["catalogue_version"] = search_health.get("version", "")
+            out["geoserver_login"] = search_health.get("geoserver_login", False)
         except Exception as exc:
             out["search"] = f"unreachable ({type(exc).__name__})"
 
@@ -144,6 +166,7 @@ async def voice(
     text: str = Form(""),
     trim: str = Form("true"),
     region: str = Form(""),
+    shown: str = Form(""),
 ):
     """Take one spoken sentence and answer with what to do on the map and what was found.
 
@@ -159,6 +182,8 @@ async def voice(
         region: "minx,miny,maxx,maxy" in EPSG:3035, the region a download is for. Empty
             means the Belgian coast box. An unreadable one refuses only a download, as a
             result with "ok" false; the rest of the sentence still works.
+        shown: JSON array of the names of the layers that are on right now, so a change can be
+            undone to the real earlier state. Empty means not sent.
 
     Returns:
         The transcript, the operations to apply to the map, the catalogue layers found per
@@ -176,6 +201,15 @@ async def voice(
         map_layers = None
     if not isinstance(map_layers, list) or not all(isinstance(x, str) for x in map_layers):
         return JSONResponse({"error": "layers must be a JSON array of strings"}, status_code=400)
+
+    shown_layers = None
+    if shown.strip():
+        try:
+            shown_layers = json.loads(shown)
+        except ValueError:
+            shown_layers = None
+        if not isinstance(shown_layers, list) or not all(isinstance(x, str) for x in shown_layers):
+            return JSONResponse({"error": "shown must be a JSON array of strings"}, status_code=400)
 
     try:
         ticket = json.loads(conversation_ticket)
@@ -215,33 +249,44 @@ async def voice(
             "operations": [],
             "picks": {"geoserver": [], "emodnet": []},
             "reply": "",
+            "kind": "done",
+            "turn": 0,
+            "choices": [],
+            "understood": "",
+            "follows": None,
             "downloads": [],
+            "measures": [],
             "searches": [],
             "conversation": ticket,
             "problems": [],
-            "timings_ms": {"stt": stt_ms, "llm": 0, "download": 0,
+            "timings_ms": {"stt": stt_ms, "llm": 0, "download": 0, "measure": 0,
                            "total": round((time.perf_counter() - started) * 1000)},
         }
 
     stage = time.perf_counter()
     try:
-        result = await conversation.turn(transcript, map_layers, ticket, download_region, region_problem)
+        result = await conversation.turn(transcript, map_layers, ticket, download_region, region_problem,
+                                         shown_layers)
     except Exception as exc:
         log.exception("conversation failed")
         return JSONResponse({"error": f"language model or search unavailable: {exc}", "transcript": transcript},
                             status_code=503)
     turn_ms = round((time.perf_counter() - stage) * 1000)
 
-    # The turn's time holds the download's too, which is not the model's.
+    # The turn's time holds the downloads' and measures' too, which are not the model's.
     download_ms = 0
     for done in result["downloads"]:
         download_ms += done["took_ms"]
+    measure_ms = 0
+    for done in result.get("measures", []):
+        measure_ms += done["took_ms"]
 
     result["transcript"] = transcript
     result["timings_ms"] = {
         "stt": stt_ms,
-        "llm": turn_ms - download_ms,
+        "llm": turn_ms - download_ms - measure_ms,
         "download": download_ms,
+        "measure": measure_ms,
         "total": round((time.perf_counter() - started) * 1000),
     }
     queries = []
@@ -251,7 +296,9 @@ async def voice(
              len(result["picks"]["geoserver"]), len(result["picks"]["emodnet"]), result["timings_ms"]["total"])
     for done in result["downloads"]:
         log.info("voice download %s:%s -> %s", done["source"], done["name"], done["line"])
-    log.info("voice reply %r", result["reply"])
+    for done in result.get("measures", []):
+        log.info("voice measure %s %s %s -> %s", done["op"], done["a"], done["b"], done["line"])
+    log.info("voice reply %r (%s)", result["reply"], result.get("kind", ""))
     return result
 
 

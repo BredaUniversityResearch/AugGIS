@@ -3,10 +3,10 @@
 The model is asked for one line of JSON in words. Nothing forces it to keep to that, or to
 name only layers that exist, so every answer goes through here first:
 
-    parse_step        is the reply one of the three steps at all?
+    parse_step        is the reply one of the steps at all?
     valid_operations  show, hide and toggle only, and only on layers that are on the map
     valid_picks       only layers that a search in this conversation really returned
-    valid_download    the same for the one layer a download names
+    valid_download    the same for the one layer a download names, or a layer a measure names
 
 parse_region checks the region the headset sends with its sentence.
 
@@ -19,6 +19,12 @@ import re
 
 LAYER_ACTIONS = ("show", "hide", "toggle")
 MAX_PICKS = 10
+
+# The questions the search service's /measure answers, and the ones that need a second layer.
+MEASURE_OPS = ("area", "length", "count", "overlap", "distance", "inside", "against")
+TWO_LAYER_OPS = ("overlap", "distance", "inside")
+# The most answers an ask step may offer the user.
+MAX_CHOICES = 6
 
 # The Belgian and southern Dutch coast, EPSG:3035, easting first: the region used when the
 # headset sends none. The same box as download.DEFAULT_REGION in the search service.
@@ -39,18 +45,68 @@ def read_json(text: str):
 
     The BUas model sometimes doubles every brace, {{"action": ..., [{{...}}]}}, as if it were
     filling in a template, so a reply that starts with {{ is read again with each pair made one.
+    strict=False lets a reply written as several lines keep a real line break inside its text,
+    which strict JSON refuses.
     """
     try:
-        return json.loads(text)
+        return json.loads(text, strict=False)
     except ValueError:
         pass
     if not text.startswith("{{"):
         return None
     single = text.replace("{{", "{").replace("}}", "}")
     try:
-        return json.loads(single)
+        return json.loads(single, strict=False)
     except ValueError:
         return None
+
+
+def reply_text(step: dict) -> str:
+    """The step's reply, with each line break the model wrote out as backslash n made a real one.
+
+    The reply is a few lines, one per layer found. The BUas model often escapes the line break twice,
+    so the panel would show a backslash and an n as text between the lines.
+    """
+    said = step.get("reply")
+    if not isinstance(said, str):
+        return ""
+    return said.replace("\\n", "\n")
+
+
+def whole_number(value) -> int | None:
+    """value if it is a whole number, else None. JSON true and false are not numbers here."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value
+
+
+def answer_extras(step: dict) -> dict:
+    """What an answer or a download may carry besides its own fields.
+
+    Returns:
+        {"confirm": True only when the model wrote true,
+         "follows": the earlier turn it builds on, or None,
+         "understood": how it understood the request, or ""}.
+    """
+    understood = step.get("understood")
+    if not isinstance(understood, str):
+        understood = ""
+    return {"confirm": step.get("confirm") is True, "follows": whole_number(step.get("follows")),
+            "understood": understood.strip()}
+
+
+def choices_of(raw_options) -> list[str]:
+    """An ask step's options: the texts, each once, at most MAX_CHOICES."""
+    choices = []
+    if not isinstance(raw_options, list):
+        return choices
+    for option in raw_options:
+        if not isinstance(option, str):
+            continue
+        text = option.strip()
+        if text and text not in choices:
+            choices.append(text)
+    return choices[:MAX_CHOICES]
 
 
 def parse_step(reply: str) -> dict | None:
@@ -58,9 +114,15 @@ def parse_step(reply: str) -> dict | None:
 
     Returns:
         {"action": "search", "query": str},
-        {"action": "answer", "operations": list, "layers": list, "reply": str} or
-        {"action": "download", "id": str, "operations": list, "reply": str}.
-        The lists and the id are what the model wrote, not yet checked.
+        {"action": "answer", "operations": list, "layers": list, "reply": str,
+         "confirm": bool, "follows": int or None, "understood": str} or
+        {"action": "download", "id": str, "operations": list, "reply": str,
+         "confirm": bool, "follows": int or None, "understood": str} or
+        {"action": "undo", "turn": int or None, "reply": str} or
+        {"action": "measure", "op": one of MEASURE_OPS, "a": str, "b": str or None} or
+        {"action": "ask", "question": str, "options": [str, ...]} or
+        {"action": "yes", "reply": str} or {"action": "no", "reply": str}.
+        The lists, the ids and the turns are what the model wrote, not yet checked.
     """
     match = JSON_OBJECT.search(reply)
     if match is None:
@@ -82,10 +144,9 @@ def parse_step(reply: str) -> dict | None:
         layers = step.get("layers")
         if not isinstance(layers, list):
             layers = []
-        said = step.get("reply")
-        if not isinstance(said, str):
-            said = ""
-        return {"action": "answer", "operations": operations, "layers": layers, "reply": said}
+        answer = {"action": "answer", "operations": operations, "layers": layers, "reply": reply_text(step)}
+        answer.update(answer_extras(step))
+        return answer
 
     if step.get("action") == "download":
         layer_id = step.get("id")
@@ -95,10 +156,37 @@ def parse_step(reply: str) -> dict | None:
         operations = step.get("operations")
         if not isinstance(operations, list):
             operations = []
-        said = step.get("reply")
-        if not isinstance(said, str):
-            said = ""
-        return {"action": "download", "id": layer_id.strip(), "operations": operations, "reply": said}
+        download = {"action": "download", "id": layer_id.strip(), "operations": operations, "reply": reply_text(step)}
+        download.update(answer_extras(step))
+        return download
+
+    if step.get("action") == "undo":
+        # No turn means the latest change.
+        return {"action": "undo", "turn": whole_number(step.get("turn")), "reply": reply_text(step)}
+
+    if step.get("action") == "measure":
+        op = step.get("op")
+        if not isinstance(op, str) or op.strip().lower() not in MEASURE_OPS:
+            return None
+        first = step.get("a")
+        if not isinstance(first, str) or not first.strip():
+            return None
+        second = step.get("b")
+        if isinstance(second, str) and second.strip():
+            second = second.strip()
+        else:
+            second = None
+        return {"action": "measure", "op": op.strip().lower(), "a": first.strip(), "b": second}
+
+    if step.get("action") == "ask":
+        question = step.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return None
+        return {"action": "ask", "question": question.strip().replace("\\n", "\n"),
+                "options": choices_of(step.get("options"))}
+
+    if step.get("action") in ("yes", "no"):
+        return {"action": step["action"], "reply": reply_text(step)}
 
     return None
 
