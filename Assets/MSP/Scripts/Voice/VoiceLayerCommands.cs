@@ -10,6 +10,65 @@ using UnityEngine;
 /// </summary>
 public static class VoiceLayerCommands
 {
+	public const string NOTHING_APPLIED = "nothing to apply";
+
+	/// <summary>
+	/// The loaded session's layers a voice command may act on. Static layers and layers with no
+	/// display method are left out: the layer menu leaves them out too, and a static layer has no
+	/// control anywhere to switch it back on, so hiding one by voice would be a one-way trip.
+	/// </summary>
+	public static List<ALayer> CommandableLayers()
+	{
+		List<ALayer> layers = new List<ALayer>();
+
+		if (LayerManager.Instance == null)
+		{
+			return layers;
+		}
+
+		ImportedConfigRoot config = ImportedConfigRoot.Instance;
+		if (config == null || !config.ImportComplete)
+		{
+			// m_displayMethodConfig is only filled during the import, so there is nothing to filter on yet.
+			return layers;
+		}
+
+		foreach (ALayer layer in LayerManager.Instance.AllLayers)
+		{
+			if (layer.DisplayMethods.Count == 0)
+			{
+				continue;
+			}
+			if (config.m_displayMethodConfig.IsStaticLayer(layer))
+			{
+				continue;
+			}
+			layers.Add(layer);
+		}
+		return layers;
+	}
+
+	/// <summary>The name a layer is sent and spoken by: its short name, or its full name when it has none.</summary>
+	public static string DisplayName(ALayer a_layer)
+	{
+		if (string.IsNullOrEmpty(a_layer.@short))
+		{
+			return a_layer.name;
+		}
+		return a_layer.@short;
+	}
+
+	/// <summary>The display names of the given layers, in the same order.</summary>
+	public static List<string> Names(List<ALayer> a_layers)
+	{
+		List<string> names = new List<string>();
+		foreach (ALayer layer in a_layers)
+		{
+			names.Add(DisplayName(layer));
+		}
+		return names;
+	}
+
 	/// <summary>
 	/// Applies every operation in order and returns one line per operation, or a reason when
 	/// nothing was applied. <paramref name="a_layers"/> is the set a command may act on, which
@@ -19,7 +78,7 @@ public static class VoiceLayerCommands
 	{
 		if (a_response.operations.Count == 0)
 		{
-			return "nothing to apply";
+			return NOTHING_APPLIED;
 		}
 
 		if (LayerManager.Instance == null || !LayerManager.Instance.IsSpawned)
@@ -41,7 +100,7 @@ public static class VoiceLayerCommands
 
 		if (lines.Count == 0)
 		{
-			return "nothing to apply";
+			return NOTHING_APPLIED;
 		}
 		return string.Join("\n", lines);
 	}
@@ -57,13 +116,13 @@ public static class VoiceLayerCommands
 
 		switch (a_operation.action)
 		{
-			case "show":
+			case VoiceWords.ACTION_SHOW:
 				SetAll(named, VisibleMode());
 				return $"shown: {NameList(named)}";
-			case "hide":
+			case VoiceWords.ACTION_HIDE:
 				SetAll(named, LayerVisualizationMode.Off);
 				return $"hidden: {NameList(named)}";
-			case "toggle":
+			case VoiceWords.ACTION_TOGGLE:
 				return ApplyToggle(named);
 		}
 
@@ -113,7 +172,7 @@ public static class VoiceLayerCommands
 		{
 			foreach (ALayer layer in a_layers)
 			{
-				bool matches = string.Equals(VoiceClient.DisplayName(layer), name, StringComparison.OrdinalIgnoreCase);
+				bool matches = string.Equals(DisplayName(layer), name, StringComparison.OrdinalIgnoreCase);
 				if (matches && !found.Contains(layer))
 				{
 					found.Add(layer);
@@ -136,6 +195,28 @@ public static class VoiceLayerCommands
 		LayerManager.Instance.SetLayerVisualizationServerRPC(a_layer.LayerIndex, a_mode);
 	}
 
+	/// <summary>
+	/// The names of the layers in <paramref name="a_layers"/> that are on right now, sent with each sentence so
+	/// the interface can undo a change to the real earlier state. Empty outside a session.
+	/// </summary>
+	public static List<string> ShownNames(List<ALayer> a_layers)
+	{
+		List<string> names = new List<string>();
+		if (LayerManager.Instance == null || !LayerManager.Instance.IsSpawned)
+		{
+			return names;
+		}
+
+		foreach (ALayer layer in a_layers)
+		{
+			if (!IsOff(layer))
+			{
+				names.Add(DisplayName(layer));
+			}
+		}
+		return names;
+	}
+
 	private static bool IsOff(ALayer a_layer)
 	{
 		LayerInstanceData data = LayerManager.Instance.GetLayerData(a_layer.LayerIndex);
@@ -150,11 +231,6 @@ public static class VoiceLayerCommands
 
 	private static string NameList(List<ALayer> a_layers)
 	{
-		List<string> names = new List<string>();
-		foreach (ALayer layer in a_layers)
-		{
-			names.Add(VoiceClient.DisplayName(layer));
-		}
-		return string.Join(", ", names);
+		return string.Join(", ", Names(a_layers));
 	}
 }

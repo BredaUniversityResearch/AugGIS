@@ -35,6 +35,9 @@ public class VoiceClient : MonoBehaviour
 	public event Action<string> Failed;
 	public event Action<string> HealthChecked;
 
+	// The whole answer of a health check, for the panel's sources; null when the interface did not answer.
+	public event Action<VoiceHealth> HealthReceived;
+
 	private VoiceRecorder m_recorder;
 	private VoiceConversation m_conversation = new VoiceConversation();
 
@@ -96,6 +99,7 @@ public class VoiceClient : MonoBehaviour
 			if (request.result != UnityWebRequest.Result.Success)
 			{
 				HealthChecked?.Invoke($"No answer from {InterfaceHost}:{m_interfacePort}");
+				HealthReceived?.Invoke(null);
 				yield break;
 			}
 
@@ -107,10 +111,12 @@ public class VoiceClient : MonoBehaviour
 			catch (Exception)
 			{
 				HealthChecked?.Invoke($"Unreadable answer from {InterfaceHost}:{m_interfacePort}");
+				HealthReceived?.Invoke(null);
 				yield break;
 			}
 
 			HealthChecked?.Invoke($"interface {health.interfaceState}, speech {health.whisper}, search {health.search}");
+			HealthReceived?.Invoke(health);
 		}
 	}
 
@@ -148,52 +154,6 @@ public class VoiceClient : MonoBehaviour
 	}
 
 	/// <summary>
-	/// The loaded session's layers a voice command may act on. Static layers and layers with no
-	/// display method are left out: the layer menu leaves them out too, and a static layer has no
-	/// control anywhere to switch it back on, so hiding one by voice would be a one-way trip.
-	/// </summary>
-	public List<ALayer> CommandableLayers()
-	{
-		List<ALayer> layers = new List<ALayer>();
-
-		if (LayerManager.Instance == null)
-		{
-			return layers;
-		}
-
-		ImportedConfigRoot config = ImportedConfigRoot.Instance;
-		if (config == null || !config.ImportComplete)
-		{
-			// m_displayMethodConfig is only filled during the import, so there is nothing to filter on yet.
-			return layers;
-		}
-
-		foreach (ALayer layer in LayerManager.Instance.AllLayers)
-		{
-			if (layer.DisplayMethods.Count == 0)
-			{
-				continue;
-			}
-			if (config.m_displayMethodConfig.IsStaticLayer(layer))
-			{
-				continue;
-			}
-			layers.Add(layer);
-		}
-		return layers;
-	}
-
-	/// <summary>The name a layer is sent and spoken by: its short name, or its full name when it has none.</summary>
-	public static string DisplayName(ALayer a_layer)
-	{
-		if (string.IsNullOrEmpty(a_layer.@short))
-		{
-			return a_layer.name;
-		}
-		return a_layer.@short;
-	}
-
-	/// <summary>
 	/// The loaded map's region as "minx,miny,maxx,maxy" in EPSG:3035, from the config this headset
 	/// imported, or null before a config is loaded.
 	/// </summary>
@@ -217,22 +177,16 @@ public class VoiceClient : MonoBehaviour
 		return string.Join(",", numbers);
 	}
 
-	private List<string> CurrentLayerNames()
-	{
-		List<string> names = new List<string>();
-		foreach (ALayer layer in CommandableLayers())
-		{
-			names.Add(DisplayName(layer));
-		}
-		return names;
-	}
-
 	private IEnumerator SendSentence(byte[] a_wav)
 	{
 		// The layer names travel with the audio: the interface only lets a command name one of these.
 		WWWForm form = new WWWForm();
 		form.AddBinaryData("audio", a_wav, "sentence.wav", "audio/wav");
-		form.AddField("layers", JsonConvert.SerializeObject(CurrentLayerNames()));
+		List<ALayer> layers = VoiceLayerCommands.CommandableLayers();
+		form.AddField("layers", JsonConvert.SerializeObject(VoiceLayerCommands.Names(layers)));
+		// Which of them are on, so an undo puts back the real earlier state.
+		List<string> shownNames = VoiceLayerCommands.ShownNames(layers);
+		form.AddField("shown", JsonConvert.SerializeObject(shownNames));
 		form.AddField("conversation", JsonConvert.SerializeObject(m_conversation));
 		// A spoken download is cut to this region. Without it the interface uses its default region.
 		string region = SessionRegion();
