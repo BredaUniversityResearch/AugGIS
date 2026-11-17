@@ -10,9 +10,11 @@ service, so these run without the containers.
 import asyncio
 import importlib.util
 import json
+import time
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 import conversation
@@ -20,7 +22,7 @@ import conversation
 HERE = Path(__file__).parent
 REAL_CLIENT = httpx.AsyncClient
 REGION = [3797132.0, 3137432.0, 3965925.0, 3291676.0]
-RESULT_FIELDS = {"ok", "source", "name", "title", "kind", "features", "line", "took_ms"}
+RESULT_FIELDS = {"ok", "source", "name", "title", "kind", "features", "objects", "line", "took_ms"}
 
 WIND_FARMS = {"id": "E4", "source": "emodnet", "group": "Human Activities", "name": "windfarmspoly",
               "spoken": "Wind Farms (Polygons)", "kind": "shapes"}
@@ -29,16 +31,32 @@ CABLES = {"id": "G7", "source": "geoserver", "group": "North Sea", "name": "nort
 
 SHAPES_ANSWER = {
     "kind": "shapes", "source": "emodnet", "name": "windfarmspoly", "region": REGION,
-    "title": "Wind Farms (Polygons)", "features": 48, "matched": 48, "held_back": "",
-    "geojson": {"type": "FeatureCollection",
-                "features": [{"type": "Feature", "geometry": {"type": "Point", "coordinates": [1, 2]}}]},
-    "timings_ms": {"shapes": 900, "total": 910},
+    "title": "Wind Farms (Polygons)", "features": 48, "objects": 51, "skipped": 0, "matched": 48,
+    "held_back": "", "geometry": "polygons", "colours": "legend",
+    "layer": {"name": "Wind Farms (Polygons)", "short": "windfarmspoly", "tags": ["Polygon"],
+              "types": [{"name": "Production"}], "data": [{"points": [[1, 2], [3, 4]], "types": [0]}]},
+    "timings_ms": {"shapes": 900, "legend": 300, "convert": 5, "total": 910},
+}
+GROUP_ANSWER = {
+    "kind": "group", "source": "geoserver", "name": CABLES["name"], "region": REGION,
+    "title": "Telecom Cables 2026", "features": 120, "objects": 130, "skipped": 0,
+    "geometry": "lines", "colours": "one per member", "held_back": "",
+    "members": [{"title": "a", "objects": 0}, {"title": "b", "objects": 100}, {"title": "c", "objects": 30},
+                {"title": "d", "objects": 0}], "skipped_members": [],
+    "layer": {"name": "Telecom Cables", "data": [{"points": [[5, 6]], "types": [0]}]},
+    "timings_ms": {"total": 2000},
 }
 PICTURE_ANSWER = {
     "kind": "picture", "source": "geoserver", "name": "northsee:NS_Bathymetry_Raster", "region": REGION,
-    "title": "Bathymetry Raster", "width": 1024, "height": 939,
+    "title": "Bathymetry Raster", "key": "geoserver_bathymetry", "width": 1024, "height": 939,
     "bytes": 50000, "png_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "layer": {"name": "Bathymetry", "data": "Rastermaps/geoserver_bathymetry.png"},
     "timings_ms": {"picture": 700, "total": 800},
+}
+OVERLAP_ANSWER = {
+    "op": "overlap", "value": 55.62, "unit": "km²",
+    "line": "55.62 km² of Wind Farms (Polygons) (EMODnet) lies inside NS Telecom Cables Emodnet 2026 (team GeoServer).",
+    "details": ["Princess Elisabeth Zone"], "took_ms": 1200,
 }
 
 
@@ -46,7 +64,7 @@ def assert_nothing_of_the_layer(result: dict) -> None:
     """A download result holds counts and one line, never the layer itself."""
     assert set(result) == RESULT_FIELDS
     text = json.dumps(result)
-    for field in ("geojson", "png_base64", "coordinates", "geometry"):
+    for field in ("layer", "png_base64", "data", "points", "types", "members", "colours"):
         assert '"' + field + '"' not in text
     assert "iVBORw0KGgo" not in text
 
@@ -55,10 +73,20 @@ def test_shapes_give_their_counts_in_one_line():
     result = conversation.download_result(WIND_FARMS, 200, SHAPES_ANSWER, 910)
     assert result == {
         "ok": True, "source": "emodnet", "name": "windfarmspoly", "title": "Wind Farms (Polygons)",
-        "kind": "shapes", "features": 48,
-        "line": "Downloaded Wind Farms (Polygons) (Human Activities, EMODnet) on the helper: 48 shapes.",
+        "kind": "shapes", "features": 48, "objects": 51,
+        "line": "Downloaded Wind Farms (Polygons) (Human Activities, EMODnet) on the helper: 48 shapes, 51 objects.",
         "took_ms": 910,
     }
+    assert_nothing_of_the_layer(result)
+
+
+def test_a_group_counts_only_the_members_that_gave_objects():
+    result = conversation.download_result(CABLES, 200, GROUP_ANSWER, 2000)
+    assert result["ok"] is True
+    assert result["kind"] == "group"
+    assert result["line"] == "Downloaded Telecom Cables 2026 (North Sea, team GeoServer) on the helper: 2 layers merged, 130 objects."
+    assert result["features"] == 120
+    assert result["objects"] == 130
     assert_nothing_of_the_layer(result)
 
 
@@ -70,6 +98,7 @@ def test_a_picture_gives_its_size_and_not_the_png():
     assert result["kind"] == "picture"
     assert result["line"] == "Downloaded Bathymetry Raster (North Sea, team GeoServer) on the helper: picture 1024×939."
     assert result["features"] == 0
+    assert result["objects"] == 0
     assert_nothing_of_the_layer(result)
 
 
@@ -78,7 +107,7 @@ def test_a_refusal_is_a_result_with_the_refusal_sentence():
     result = conversation.download_result(WIND_FARMS, 422, {"error": sentence}, 300)
     assert result == {
         "ok": False, "source": "emodnet", "name": "windfarmspoly", "title": "Wind Farms (Polygons)",
-        "kind": "", "features": 0, "line": "Not downloaded. " + sentence + " (Human Activities, EMODnet)",
+        "kind": "", "features": 0, "objects": 0, "line": "Not downloaded. " + sentence + " (Human Activities, EMODnet)",
         "took_ms": 300,
     }
 
@@ -93,7 +122,8 @@ class Fake:
     """Answers for the BUas language model and the search service, from a script of model replies."""
 
     def __init__(self, model_replies: list[dict], download_status: int = 200, download_answer: dict | None = None,
-                 version: str = "v1", download_fails: bool = False, lookup_status: int = 200):
+                 version: str = "v1", download_fails: bool = False, lookup_status: int = 200,
+                 measure_status: int = 200, measure_answer: dict | None = None):
         self.model_replies = list(model_replies)
         self.download_status = download_status
         self.download_answer = download_answer
@@ -102,9 +132,14 @@ class Fake:
         self.version = version
         self.download_fails = download_fails
         self.lookup_status = lookup_status
+        self.measure_status = measure_status
+        self.measure_answer = measure_answer
+        if measure_answer is None:
+            self.measure_answer = OVERLAP_ANSWER
         self.messages: list[str] = []
         self.downloads: list[dict] = []
         self.searches: list[str] = []
+        self.measures: list[dict] = []
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -132,6 +167,9 @@ class Fake:
             if self.download_fails:
                 raise httpx.ReadTimeout("too slow", request=request)
             return httpx.Response(self.download_status, json=self.download_answer)
+        if path == "/measure":
+            self.measures.append(body)
+            return httpx.Response(self.measure_status, json=self.measure_answer)
         return httpx.Response(404, json={"error": "no such path " + path})
 
 
@@ -144,8 +182,28 @@ def run_turn(monkeypatch, fake: Fake, sentence: str, ticket: dict, region=None) 
     return asyncio.run(conversation.turn(sentence, ["Bathymetry"], ticket, region))
 
 
-FOUND_TICKET = {"chat_key": "k1", "found": [{"id": "E4", "meaning": 0.9}, {"id": "G7", "meaning": 0.7}],
-                "version": "v1"}
+FOUND_TICKET = {"id": "k1"}
+EARLIER_SEARCH = ('Search results for "wind farms":\nE4: Wind Farms (Polygons) (Human Activities), closeness 0.90, '
+                  + "on the map's area: yes")
+
+
+@pytest.fixture(autouse=True)
+def conversation_k1_found_two_layers():
+    """Conversation k1 searched for wind farms earlier and found E4 and G7; every test starts with only that."""
+    conversation.CONVERSATIONS.clear()
+    state = conversation.new_state()
+    state["history"] = [
+        {"who": "auggis", "text": "The user said: find wind farms"},
+        {"who": "model", "text": '{"action": "search", "query": "wind farms"}'},
+        {"who": "auggis", "text": EARLIER_SEARCH},
+    ]
+    state["found"] = ["E4", "G7"]
+    state["scores"] = {"E4": 0.9, "G7": 0.7}
+    state["version"] = "v1"
+    state["used_at"] = time.time()
+    conversation.CONVERSATIONS["k1"] = state
+    yield
+    conversation.CONVERSATIONS.clear()
 
 
 def test_download_of_a_layer_found_earlier_gives_its_line_as_the_reply(monkeypatch):
@@ -156,12 +214,13 @@ def test_download_of_a_layer_found_earlier_gives_its_line_as_the_reply(monkeypat
     assert fake.downloads == [{"source": "emodnet", "name": "windfarmspoly", "region": region}]
     assert len(result["downloads"]) == 1
     assert result["downloads"][0]["line"] == ("Downloaded Wind Farms (Polygons) (Human Activities, EMODnet) on the helper: "
-                                             + "48 shapes.")
+                                             + "48 shapes, 51 objects.")
     assert result["reply"] == result["downloads"][0]["line"]
     assert_nothing_of_the_layer(result["downloads"][0])
     assert result["operations"] == []
     assert result["picks"] == {"geoserver": [], "emodnet": []}
-    assert result["conversation"]["found"] == FOUND_TICKET["found"]
+    assert result["conversation"] == {"id": "k1"}
+    assert conversation.CONVERSATIONS["k1"]["found"] == ["E4", "G7"]
 
 
 def test_a_download_without_a_region_uses_the_belgian_box(monkeypatch):
@@ -180,7 +239,14 @@ def test_a_one_shot_download_searches_first_then_downloads_what_it_found(monkeyp
     assert fake.searches == ["wind farms"]
     assert fake.downloads[0]["name"] == "windfarmspoly"
     assert result["downloads"][0]["ok"] is True
-    assert result["searches"] == [{"query": "wind farms", "nothing_close": False}]
+    assert len(result["searches"]) == 1
+    search = result["searches"][0]
+    assert search["query"] == "wind farms"
+    assert search["nothing_close"] is False
+    # Every layer the search gave goes back to the headset, not only the model's picks.
+    assert search["results"]["emodnet"][0]["id"] == "E4"
+    assert search["results"]["emodnet"][0]["spoken"] == "Wind Farms (Polygons)"
+    assert search["results"]["geoserver"][0]["id"] == "G7"
 
 
 def test_a_download_of_an_id_nobody_found_is_sent_back_to_the_model(monkeypatch):
@@ -264,12 +330,70 @@ def test_the_next_sentence_tells_the_model_how_the_download_went(monkeypatch):
     fake = Fake([{"action": "download", "id": "E4", "reply": ""}])
     first = run_turn(monkeypatch, fake, "download the first one", FOUND_TICKET)
     line = first["downloads"][0]["line"]
-    assert first["conversation"]["last_download"] == line
+    assert "Your download gave: " + line in conversation.CONVERSATIONS["k1"]["history"][-1]["text"]
 
     fake = Fake([{"action": "answer", "operations": [], "layers": [], "reply": "It gave 48 shapes."}])
-    second = run_turn(monkeypatch, fake, "did that work?", first["conversation"])
-    assert fake.messages[0].startswith("Your last download gave: " + line + "\n")
-    assert "last_download" not in second["conversation"]
+    run_turn(monkeypatch, fake, "did that work?", first["conversation"])
+    assert "Your download gave: " + line in fake.messages[0]
+
+
+def test_the_caller_gets_only_an_id_and_the_helper_keeps_the_rest(monkeypatch):
+    conversation.CONVERSATIONS.clear()
+    fake = Fake([
+        {"action": "search", "query": "wind farms"},
+        {"action": "answer", "operations": [], "layers": ["E4"], "reply": "Found them."},
+    ])
+    result = run_turn(monkeypatch, fake, "find wind farms", {})
+
+    assert list(result["conversation"]) == ["id"]
+    kept = conversation.CONVERSATIONS[result["conversation"]["id"]]
+    assert kept["found"] == ["G7", "E4"]
+    assert len(kept["history"]) == 4
+
+
+def test_every_sentence_sends_the_whole_history_to_a_fresh_model_conversation(monkeypatch):
+    fake = Fake([{"action": "answer", "operations": [{"action": "hide", "layers": ["Bathymetry"]}], "layers": [],
+                  "reply": "Hidden."}])
+    first = run_turn(monkeypatch, fake, "hide bathymetry", FOUND_TICKET)
+    fake = Fake([{"action": "answer", "operations": [], "layers": [], "reply": "Yes, I hid it."}])
+    run_turn(monkeypatch, fake, "did you hide it?", first["conversation"])
+
+    message = fake.messages[0]
+    assert "The conversation so far" in message
+    assert message.index("find wind farms") < message.index("hide bathymetry") < message.index("did you hide it?")
+    assert "You: " in message
+
+
+def test_a_helper_restart_forgets_the_history_but_the_sentence_still_works(monkeypatch):
+    conversation.CONVERSATIONS.clear()
+    fake = Fake([{"action": "answer", "operations": [], "layers": [], "reply": "Hidden."}])
+    result = run_turn(monkeypatch, fake, "hide bathymetry", FOUND_TICKET)
+
+    assert result["conversation"] == {"id": "k1"}
+    assert "The conversation so far" not in fake.messages[0]
+
+
+def test_a_conversation_unused_for_a_long_time_is_forgotten():
+    conversation.CONVERSATIONS["k1"]["used_at"] = time.time() - conversation.FORGET_AFTER_SECONDS - 1
+    assert conversation.state_of("k1")["found"] == []
+    assert "k1" not in conversation.CONVERSATIONS
+
+
+def test_the_layers_found_earlier_are_in_the_history_before_the_next_sentence(monkeypatch):
+    fake = Fake([{"action": "answer", "operations": [], "layers": ["E4"], "reply": "• Wind Farms (Polygons)"}])
+    run_turn(monkeypatch, fake, "only the EMODnet ones", FOUND_TICKET)
+
+    message = fake.messages[0]
+    assert "E4: Wind Farms (Polygons)" in message
+    assert message.index("E4: Wind Farms") < message.index("The user said: only the EMODnet ones")
+    assert fake.searches == []
+
+
+def test_a_new_conversation_has_no_history(monkeypatch):
+    conversation.CONVERSATIONS.clear()
+    fake = Fake([{"action": "answer", "operations": [], "layers": [], "reply": "Hidden."}])
+    run_turn(monkeypatch, fake, "hide bathymetry", {})
+    assert "The conversation so far" not in fake.messages[0]
 
 
 def test_a_turn_that_never_gives_a_step_still_says_something(monkeypatch):
@@ -307,9 +431,10 @@ def test_a_failed_lookup_of_the_id_is_a_result_and_not_an_error(monkeypatch):
 
 
 def test_an_id_the_catalogue_does_not_have_is_not_called_a_changed_list(monkeypatch):
-    ticket = {"chat_key": "k1", "found": [{"id": "G99", "meaning": 0.5}], "version": "v1"}
+    conversation.CONVERSATIONS["k1"]["found"] = ["G99"]
+    conversation.CONVERSATIONS["k1"]["scores"] = {"G99": 0.5}
     fake = Fake([{"action": "download", "id": "G99", "reply": ""}])
-    result = run_turn(monkeypatch, fake, "download the first one", ticket)
+    result = run_turn(monkeypatch, fake, "download the first one", FOUND_TICKET)
 
     assert result["downloads"][0]["ok"] is False
     assert result["downloads"][0]["source"] == "geoserver"
@@ -372,7 +497,7 @@ def test_voice_does_not_refuse_a_sentence_for_a_bad_region(monkeypatch):
     app_module = load_interface_app()
     calls = []
 
-    async def fake_turn(sentence, map_layers, ticket, region, region_problem):
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None):
         calls.append({"region": region, "problem": region_problem})
         return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": "", "downloads": [],
                 "searches": [], "conversation": ticket, "problems": []}
@@ -393,7 +518,7 @@ def test_voice_does_not_refuse_a_sentence_for_a_bad_region(monkeypatch):
 def test_the_download_time_is_not_counted_as_the_model_time(monkeypatch):
     app_module = load_interface_app()
 
-    async def fake_turn(sentence, map_layers, ticket, region, region_problem):
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None):
         await asyncio.sleep(0.3)
         download = conversation.download_result(WIND_FARMS, 200, SHAPES_ANSWER, 250)
         return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": download["line"],
@@ -404,3 +529,363 @@ def test_the_download_time_is_not_counted_as_the_model_time(monkeypatch):
     timings = response.json()["timings_ms"]
     assert timings["download"] == 250
     assert 0 <= timings["llm"] < 250
+
+
+MAP = ["Bathymetry", "Wind Farms", "Shipping Lanes"]
+
+
+def run_map_turn(monkeypatch, fake: Fake, sentence: str, ticket: dict, shown) -> dict:
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
+    return asyncio.run(conversation.turn(sentence, MAP, ticket, None, "", shown))
+
+
+def test_the_reverse_of_a_hide_shows_only_the_layers_that_were_on():
+    operations = [{"action": "hide", "layers": ["Bathymetry", "Wind Farms"]}]
+    assert conversation.reverse_of(operations, ["Bathymetry"]) == [{"action": "show", "layers": ["Bathymetry"]}]
+
+
+def test_the_reverse_of_a_show_hides_only_the_layers_that_were_off():
+    operations = [{"action": "show", "layers": ["Bathymetry", "Wind Farms"]}]
+    assert conversation.reverse_of(operations, ["Bathymetry"]) == [{"action": "hide", "layers": ["Wind Farms"]}]
+
+
+def test_the_reverse_of_a_toggle_toggles_back():
+    operations = [{"action": "toggle", "layers": ["Bathymetry", "Wind Farms"]}]
+    reverse = conversation.reverse_of(operations, ["Bathymetry"])
+    assert reverse == [{"action": "show", "layers": ["Bathymetry"]}, {"action": "hide", "layers": ["Wind Farms"]}]
+
+
+def test_without_the_shown_layers_the_reverse_flips_each_action():
+    operations = [{"action": "hide", "layers": ["Bathymetry"]}, {"action": "show", "layers": ["Wind Farms"]}]
+    reverse = conversation.reverse_of(operations, None)
+    assert reverse == [{"action": "show", "layers": ["Bathymetry"]}, {"action": "hide", "layers": ["Wind Farms"]}]
+
+
+def test_undo_puts_back_the_real_earlier_state(monkeypatch):
+    conversation.CONVERSATIONS.clear()
+    fake = Fake([{"action": "answer", "operations": [{"action": "hide", "layers": ["Bathymetry", "Wind Farms"]}],
+                  "layers": [], "reply": "Hidden."}])
+    first = run_map_turn(monkeypatch, fake, "hide bathymetry and the wind farms", {}, ["Bathymetry"])
+
+    fake = Fake([{"action": "undo", "reply": "Put back."}])
+    second = run_map_turn(monkeypatch, fake, "undo that", first["conversation"], [])
+
+    # Wind Farms was already off, so undo leaves it off.
+    assert second["operations"] == [{"action": "show", "layers": ["Bathymetry"]}]
+    assert second["reply"] == "Put back."
+    assert "Turn 1 changed the map: hide Bathymetry, Wind Farms." in fake.messages[0]
+
+
+def test_undo_by_turn_number_picks_that_change(monkeypatch):
+    conversation.CONVERSATIONS.clear()
+    fake = Fake([{"action": "answer", "operations": [{"action": "hide", "layers": ["Bathymetry"]}], "layers": [],
+                  "reply": "Hidden."}])
+    first = run_map_turn(monkeypatch, fake, "hide bathymetry", {}, ["Bathymetry", "Shipping Lanes"])
+    fake = Fake([{"action": "answer", "operations": [{"action": "hide", "layers": ["Shipping Lanes"]}], "layers": [],
+                  "reply": "Hidden."}])
+    run_map_turn(monkeypatch, fake, "hide the shipping lanes", first["conversation"], ["Shipping Lanes"])
+
+    fake = Fake([{"action": "undo", "turn": 1, "reply": ""}])
+    third = run_map_turn(monkeypatch, fake, "undo the bathymetry one", first["conversation"], [])
+
+    assert third["operations"] == [{"action": "show", "layers": ["Bathymetry"]}]
+    assert third["reply"] == "Undone: show Bathymetry."
+    kept = conversation.CONVERSATIONS[first["conversation"]["id"]]
+    assert [change["turn"] for change in kept["changes"]] == [2]
+
+
+def test_undo_with_nothing_to_undo_says_so_and_changes_nothing(monkeypatch):
+    conversation.CONVERSATIONS.clear()
+    fake = Fake([{"action": "undo", "reply": "Undone."}])
+    result = run_map_turn(monkeypatch, fake, "undo that", {}, [])
+
+    assert result["operations"] == []
+    assert result["reply"] == conversation.NOTHING_TO_UNDO
+
+
+def test_an_undone_change_cannot_be_undone_twice(monkeypatch):
+    conversation.CONVERSATIONS.clear()
+    fake = Fake([{"action": "answer", "operations": [{"action": "hide", "layers": ["Bathymetry"]}], "layers": [],
+                  "reply": "Hidden."}])
+    first = run_map_turn(monkeypatch, fake, "hide bathymetry", {}, ["Bathymetry"])
+    run_map_turn(monkeypatch, Fake([{"action": "undo", "reply": ""}]), "undo that", first["conversation"], [])
+
+    result = run_map_turn(monkeypatch, Fake([{"action": "undo", "reply": ""}]), "undo that", first["conversation"],
+                          ["Bathymetry"])
+    assert result["operations"] == []
+    assert result["reply"] == conversation.NOTHING_TO_UNDO
+
+
+def test_the_undo_step_is_read_with_or_without_a_turn():
+    import checks
+    assert checks.parse_step('{"action": "undo", "turn": 3, "reply": "ok"}') == {"action": "undo", "turn": 3,
+                                                                                  "reply": "ok"}
+    assert checks.parse_step('{"action": "undo", "reply": "ok"}')["turn"] is None
+    assert checks.parse_step('{"action": "undo", "turn": "3", "reply": "ok"}')["turn"] is None
+
+
+HIDE_ALL = {"action": "answer", "operations": [{"action": "hide", "layers": MAP}], "layers": [], "reply": "Hidden."}
+HIDE_ALL_WORDS = "hide Bathymetry, Wind Farms, Shipping Lanes"
+
+
+def answer_hiding(layers: list[str], **extra) -> dict:
+    step = {"action": "answer", "operations": [{"action": "hide", "layers": layers}], "layers": [], "reply": "Hidden."}
+    step.update(extra)
+    return step
+
+
+def test_the_runner_stops_a_step_that_names_a_next_step_the_table_does_not_allow(monkeypatch):
+    async def jumps_to_apply(notes):
+        return {"kind": "clarify", "operations": [{"action": "hide", "layers": ["Bathymetry"]}], "next": "apply"}
+
+    monkeypatch.setitem(conversation.STEPS, "ask_back", jumps_to_apply)
+    fake = Fake([{"action": "ask", "question": "Which one?", "options": []}])
+    result = run_map_turn(monkeypatch, fake, "show the cables", FOUND_TICKET, MAP)
+
+    assert result["kind"] == "failed"
+    assert result["operations"] == []
+    assert result["reply"] == conversation.NO_STEP_REPLY
+    assert result["problems"][-1] == "the step ask_back named apply next, which the step table does not allow"
+    assert conversation.CONVERSATIONS["k1"]["changes"] == []
+
+
+def test_every_step_the_model_can_lead_to_is_in_the_table():
+    for following in conversation.ROUTES.values():
+        assert following in conversation.EDGES["model"]
+    for name, allowed in conversation.EDGES.items():
+        assert name in conversation.STEPS
+        for following in allowed:
+            assert following == "end" or following in conversation.STEPS
+
+
+def test_a_change_of_3_layers_waits_for_a_yes(monkeypatch):
+    result = run_map_turn(monkeypatch, Fake([HIDE_ALL]), "hide everything", FOUND_TICKET, MAP)
+
+    assert result["kind"] == "confirm"
+    assert result["operations"] == []
+    assert result["reply"] == "This will " + HIDE_ALL_WORDS + ". Say yes or no."
+    kept = conversation.CONVERSATIONS["k1"]
+    assert kept["waiting"] == {"turn": 1, "operations": [{"action": "hide", "layers": MAP}]}
+    assert kept["changes"] == []
+    assert "waits for a yes or no" in kept["history"][-1]["text"]
+
+
+def test_the_model_can_ask_to_confirm_a_change_of_one_layer(monkeypatch):
+    fake = Fake([answer_hiding(["Bathymetry"], confirm=True)])
+    result = run_map_turn(monkeypatch, fake, "hide the bathymetry I just showed", FOUND_TICKET, MAP)
+
+    assert result["kind"] == "confirm"
+    assert result["operations"] == []
+    assert conversation.CONVERSATIONS["k1"]["waiting"]["operations"] == [{"action": "hide", "layers": ["Bathymetry"]}]
+
+
+def test_a_change_of_2_layers_is_applied_at_once(monkeypatch):
+    result = run_map_turn(monkeypatch, Fake([answer_hiding(["Bathymetry", "Wind Farms"])]), "hide those two",
+                          FOUND_TICKET, MAP)
+    assert result["kind"] == "done"
+    assert result["operations"] == [{"action": "hide", "layers": ["Bathymetry", "Wind Farms"]}]
+
+
+def test_yes_applies_the_waiting_change_and_records_it_for_undo(monkeypatch):
+    run_map_turn(monkeypatch, Fake([HIDE_ALL]), "hide everything", FOUND_TICKET, MAP)
+    fake = Fake([{"action": "yes", "reply": ""}])
+    result = run_map_turn(monkeypatch, fake, "yeah go ahead", FOUND_TICKET, ["Bathymetry", "Wind Farms"])
+
+    assert ("You asked to confirm: " + HIDE_ALL_WORDS + ". Is this a yes, a no, or a new request?") in fake.messages[0]
+    assert result["kind"] == "confirmed"
+    assert result["turn"] == 2
+    assert result["operations"] == [{"action": "hide", "layers": MAP}]
+    assert result["reply"] == "Done: " + HIDE_ALL_WORDS + "."
+    kept = conversation.CONVERSATIONS["k1"]
+    assert kept["waiting"] is None
+    assert kept["changes"] == [{"turn": 2, "did": [{"action": "hide", "layers": MAP}],
+                                "undo": [{"action": "show", "layers": ["Bathymetry", "Wind Farms"]}]}]
+
+    undone = run_map_turn(monkeypatch, Fake([{"action": "undo", "reply": ""}]), "undo that", FOUND_TICKET, [])
+    assert undone["kind"] == "undone"
+    assert undone["operations"] == [{"action": "show", "layers": ["Bathymetry", "Wind Farms"]}]
+
+
+def test_yes_skips_a_layer_that_left_the_map_since_the_question(monkeypatch):
+    run_map_turn(monkeypatch, Fake([HIDE_ALL]), "hide everything", FOUND_TICKET, MAP)
+    fake = Fake([{"action": "yes", "reply": "Hidden."}])
+
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    result = asyncio.run(conversation.turn("yes", ["Bathymetry", "Wind Farms"], FOUND_TICKET, None, "", MAP))
+    assert result["operations"] == [{"action": "hide", "layers": ["Bathymetry", "Wind Farms"]}]
+
+
+def test_no_drops_the_waiting_change(monkeypatch):
+    run_map_turn(monkeypatch, Fake([HIDE_ALL]), "hide everything", FOUND_TICKET, MAP)
+    result = run_map_turn(monkeypatch, Fake([{"action": "no", "reply": ""}]), "hold on", FOUND_TICKET, MAP)
+
+    assert result["kind"] == "cancelled"
+    assert result["operations"] == []
+    assert result["reply"] == conversation.CANCELLED_REPLY
+    kept = conversation.CONVERSATIONS["k1"]
+    assert kept["waiting"] is None
+    assert kept["changes"] == []
+    assert "was dropped" in kept["history"][-1]["text"]
+
+
+def test_a_new_request_drops_the_waiting_change_and_is_handled(monkeypatch):
+    run_map_turn(monkeypatch, Fake([HIDE_ALL]), "hide everything", FOUND_TICKET, MAP)
+    fake = Fake([answer_hiding(["Shipping Lanes"])])
+    result = run_map_turn(monkeypatch, fake, "actually only the shipping lanes", FOUND_TICKET, MAP)
+
+    assert result["kind"] == "done"
+    assert result["operations"] == [{"action": "hide", "layers": ["Shipping Lanes"]}]
+    kept = conversation.CONVERSATIONS["k1"]
+    assert kept["waiting"] is None
+    assert [change["turn"] for change in kept["changes"]] == [2]
+    assert kept["history"][-1]["text"] == conversation.WAITING_DROPPED.replace("{change}", HIDE_ALL_WORDS)
+
+
+def test_a_yes_with_nothing_waiting_is_sent_back_to_the_model(monkeypatch):
+    fake = Fake([{"action": "yes", "reply": ""}, {"action": "answer", "operations": [], "layers": [], "reply": "Yes?"}])
+    result = run_map_turn(monkeypatch, fake, "yes", FOUND_TICKET, MAP)
+
+    assert conversation.NOTHING_WAITING in fake.messages[1]
+    assert result["kind"] == "done"
+    assert result["operations"] == []
+
+
+def test_a_failed_turn_keeps_the_change_waiting(monkeypatch):
+    run_map_turn(monkeypatch, Fake([HIDE_ALL]), "hide everything", FOUND_TICKET, MAP)
+    result = run_map_turn(monkeypatch, Fake([{"not": "a step"}, {"not": "a step"}]), "mm", FOUND_TICKET, MAP)
+
+    assert result["kind"] == "failed"
+    assert conversation.CONVERSATIONS["k1"]["waiting"]["operations"] == [{"action": "hide", "layers": MAP}]
+
+
+def test_an_ask_ends_the_turn_with_its_question_and_choices(monkeypatch):
+    fake = Fake([{"action": "ask", "question": "Which cables: power or telecom?",
+                  "options": ["Power Cables", "Telecom Cables"]}])
+    result = run_map_turn(monkeypatch, fake, "show the cables", FOUND_TICKET, MAP)
+
+    assert result["kind"] == "clarify"
+    assert result["reply"] == "Which cables: power or telecom?"
+    assert result["choices"] == ["Power Cables", "Telecom Cables"]
+    assert result["operations"] == []
+
+
+def test_a_follow_up_names_its_turn_and_how_it_was_understood(monkeypatch):
+    run_map_turn(monkeypatch, Fake([answer_hiding(["Shipping Lanes"])]), "hide the shipping lanes", FOUND_TICKET, MAP)
+    understood = "hide the wind farms as well as the shipping lanes"
+    fake = Fake([answer_hiding(["Wind Farms"], follows=1, understood=understood)])
+    result = run_map_turn(monkeypatch, fake, "and the wind farms too", FOUND_TICKET, MAP)
+
+    assert result["kind"] == "follow-up"
+    assert result["turn"] == 2
+    assert result["follows"] == 1
+    assert result["understood"] == understood
+    assert result["operations"] == [{"action": "hide", "layers": ["Wind Farms"]}]
+
+
+def test_a_follow_up_of_a_turn_that_has_not_happened_is_not_one(monkeypatch):
+    fake = Fake([answer_hiding(["Wind Farms"], follows=5, understood="hide the wind farms")])
+    result = run_map_turn(monkeypatch, fake, "and the wind farms", FOUND_TICKET, MAP)
+    assert result["follows"] is None
+    assert result["kind"] == "done"
+
+
+def test_a_measure_of_two_found_layers_goes_to_the_model_and_the_caller(monkeypatch):
+    fake = Fake([{"action": "measure", "op": "overlap", "a": "E4", "b": "g7"},
+                 {"action": "answer", "operations": [], "layers": [], "reply": "About 56 km² of them."}])
+    result = run_turn(monkeypatch, fake, "how much of the wind farms lies in the cables", FOUND_TICKET)
+
+    assert fake.measures == [{"op": "overlap", "a": {"source": "emodnet", "name": "windfarmspoly"},
+                              "b": {"source": "geoserver", "name": CABLES["name"]}, "region": REGION}]
+    assert result["kind"] == "measured"
+    assert result["operations"] == []
+    assert result["reply"] == "About 56 km² of them."
+    measured = result["measures"][0]
+    assert measured == {"ok": True, "op": "overlap", "a": "Wind Farms (Polygons)", "b": CABLES["spoken"],
+                        "value": 55.62, "unit": "km²", "line": OVERLAP_ANSWER["line"],
+                        "details": ["Princess Elisabeth Zone"], "took_ms": measured["took_ms"]}
+    assert "Your measure gave: " + OVERLAP_ANSWER["line"] in fake.messages[1]
+    kept = conversation.CONVERSATIONS["k1"]
+    assert kept["changes"] == []
+    assert "Your measure gave: " + OVERLAP_ANSWER["line"] in conversation.history_lines(kept["history"])
+
+
+def test_a_measure_answered_without_a_reply_shows_its_line(monkeypatch):
+    count = {"op": "count", "value": 4, "unit": "shapes", "line": "4 wind farms lie in the region.", "details": []}
+    fake = Fake([{"action": "measure", "op": "count", "a": "E4"},
+                 {"action": "answer", "operations": [], "layers": [], "reply": ""}], measure_answer=count)
+    result = run_turn(monkeypatch, fake, "how many wind farms", FOUND_TICKET)
+
+    assert fake.measures[0]["b"] is None
+    assert result["reply"] == "4 wind farms lie in the region."
+
+
+def test_a_measure_of_an_id_nobody_found_is_sent_back_to_the_model(monkeypatch):
+    fake = Fake([{"action": "measure", "op": "count", "a": "E999"},
+                 {"action": "answer", "operations": [], "layers": [], "reply": "I need to search first."}])
+    result = run_turn(monkeypatch, fake, "how many layer E999", FOUND_TICKET)
+
+    assert fake.measures == []
+    assert result["measures"] == []
+    assert result["problems"] == ["the model asked to measure E999, which is not on the map and no search found"]
+    assert "No search in this conversation found a layer with the id E999" in fake.messages[1]
+
+
+def test_a_measure_of_two_layers_with_one_named_is_sent_back(monkeypatch):
+    fake = Fake([{"action": "measure", "op": "distance", "a": "E4"},
+                 {"action": "answer", "operations": [], "layers": [], "reply": "Which layer?"}])
+    run_turn(monkeypatch, fake, "how far are the wind farms", FOUND_TICKET)
+
+    assert fake.measures == []
+    assert "needs two layers" in fake.messages[1]
+
+
+def test_a_refused_measure_passes_its_sentence_on(monkeypatch):
+    sentence = "Nothing from Wind Farms (Polygons) lies in this region."
+    fake = Fake([{"action": "measure", "op": "area", "a": "E4"},
+                 {"action": "answer", "operations": [], "layers": [], "reply": ""}],
+                measure_status=422, measure_answer={"error": sentence})
+    result = run_turn(monkeypatch, fake, "how big are the wind farms", FOUND_TICKET)
+
+    measured = result["measures"][0]
+    assert measured["ok"] is False
+    assert measured["value"] is None
+    assert measured["line"] == "Not measured. " + sentence
+    assert "Your measure gave: Not measured. " + sentence in fake.messages[1]
+    assert result["reply"] == measured["line"]
+
+
+def test_the_measure_time_is_not_counted_as_the_model_time(monkeypatch):
+    app_module = load_interface_app()
+
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None):
+        await asyncio.sleep(0.3)
+        measured = conversation.measure_result("count", ["Wind Farms"], 200, {"line": "4.", "value": 4}, 250)
+        return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": "4.", "downloads": [],
+                "measures": [measured], "searches": [], "conversation": ticket, "problems": []}
+
+    monkeypatch.setattr(app_module.conversation, "turn", fake_turn)
+    response = TestClient(app_module.app).post("/voice", data={"text": "how many wind farms"})
+    timings = response.json()["timings_ms"]
+    assert timings["measure"] == 250
+    assert 0 <= timings["llm"] < 250
+
+
+def test_a_layer_on_the_map_is_measured_by_its_name_without_a_search(monkeypatch):
+    conversation.CONVERSATIONS.clear()
+    fake = Fake([
+        {"action": "measure", "op": "against", "a": "wind farms"},
+        {"action": "answer", "operations": [], "layers": [], "reply": "Done."},
+    ])
+    result = run_map_turn(monkeypatch, fake, "check the wind farms against everything", {}, [])
+
+    assert fake.searches == []
+    assert fake.measures[0]["a"] == {"map_name": "Wind Farms"}
+    assert fake.measures[0]["others"] == [{"map_name": "Bathymetry"}, {"map_name": "Shipping Lanes"}]
+    assert result["measures"][0]["ok"] is True

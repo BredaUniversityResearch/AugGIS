@@ -10,6 +10,9 @@ import checks
 
 MAP_LAYERS = ["Population", "Bathymetry", "Shipping lanes", "Wind farms"]
 
+# What an answer or a download carries when the model wrote no confirm, follows or understood.
+NO_EXTRAS = {"confirm": False, "follows": None, "understood": ""}
+
 # What Whisper is told to expect in the running service: the map's names, then these.
 VOCABULARY = ["bathymetry", "wind farms", "cables", "pipelines", "shipping lanes", "Natura 2000"]
 EXPECTED = MAP_LAYERS + VOCABULARY
@@ -23,7 +26,7 @@ def test_parse_step_reads_a_search():
 def test_parse_step_reads_an_answer_wrapped_in_a_code_block():
     reply = 'Here you go:\n```json\n{"action": "answer", "operations": [], "layers": ["G1"], "reply": "Found one."}\n```'
     step = checks.parse_step(reply)
-    assert step == {"action": "answer", "operations": [], "layers": ["G1"], "reply": "Found one."}
+    assert step == {"action": "answer", "operations": [], "layers": ["G1"], "reply": "Found one.", **NO_EXTRAS}
 
 
 def test_parse_step_refuses_prose():
@@ -40,7 +43,7 @@ def test_parse_step_refuses_a_search_without_words():
 
 def test_parse_step_replaces_fields_of_the_wrong_type():
     step = checks.parse_step('{"action": "answer", "operations": "hide all", "layers": null, "reply": 5}')
-    assert step == {"action": "answer", "operations": [], "layers": [], "reply": ""}
+    assert step == {"action": "answer", "operations": [], "layers": [], "reply": "", **NO_EXTRAS}
 
 
 def test_parse_step_reads_doubled_braces():
@@ -49,7 +52,7 @@ def test_parse_step_reads_doubled_braces():
              + '"reply": "Bathymetry is now hidden."}}')
     step = checks.parse_step(reply)
     assert step == {"action": "answer", "operations": [{"action": "hide", "layers": ["Bathymetry"]}], "layers": [],
-                    "reply": "Bathymetry is now hidden."}
+                    "reply": "Bathymetry is now hidden.", **NO_EXTRAS}
 
 
 def test_parse_step_reads_doubled_outer_braces_only():
@@ -65,7 +68,8 @@ def test_parse_step_still_reads_nested_objects_that_end_in_two_braces():
 
 def test_parse_step_reads_a_download():
     step = checks.parse_step('{"action": "download", "id": " E4 ", "reply": "Downloading the wind farms."}')
-    assert step == {"action": "download", "id": "E4", "operations": [], "reply": "Downloading the wind farms."}
+    assert step == {"action": "download", "id": "E4", "operations": [], "reply": "Downloading the wind farms.",
+                    **NO_EXTRAS}
 
 
 def test_parse_step_reads_a_download_that_also_changes_the_map():
@@ -82,7 +86,7 @@ def test_parse_step_refuses_a_download_without_an_id():
 
 def test_parse_step_gives_a_download_without_a_reply_an_empty_one():
     assert checks.parse_step('{"action": "download", "id": "G1"}') == {"action": "download", "id": "G1",
-                                                                       "operations": [], "reply": ""}
+                                                                       "operations": [], "reply": "", **NO_EXTRAS}
 
 
 def test_download_keeps_only_an_id_a_search_returned():
@@ -204,3 +208,55 @@ def test_a_sentence_with_a_verb_is_speech():
 
 def test_an_empty_transcript_is_not_an_echo():
     assert not checks.is_list_echo("", EXPECTED)
+
+
+def test_a_reply_with_written_out_line_breaks_gets_real_ones():
+    reply = '{"action": "answer", "operations": [], "layers": [], "reply": "Found two.\\n• A\\n• B"}'
+    step = checks.parse_step(reply)
+    assert step["reply"] == "Found two.\n• A\n• B"
+
+
+def test_a_reply_with_a_real_line_break_inside_its_text_is_still_read():
+    reply = '{"action": "answer", "operations": [], "layers": [], "reply": "Found two.\n• A"}'
+    step = checks.parse_step(reply)
+    assert step["reply"] == "Found two.\n• A"
+
+
+def test_parse_step_reads_confirm_follows_and_understood():
+    step = checks.parse_step('{"action": "answer", "operations": [], "layers": [], "reply": "Hid them.", '
+                             + '"confirm": true, "follows": 3, "understood": " hide the cables too "}')
+    assert step["confirm"] is True
+    assert step["follows"] == 3
+    assert step["understood"] == "hide the cables too"
+
+
+def test_parse_step_takes_only_true_as_confirm_and_only_a_number_as_follows():
+    step = checks.parse_step('{"action": "answer", "operations": [], "reply": "", "confirm": "yes", "follows": true}')
+    assert step["confirm"] is False
+    assert step["follows"] is None
+
+
+def test_parse_step_reads_an_ask_with_its_options():
+    step = checks.parse_step('{"action": "ask", "question": "Which cables?", '
+                             + '"options": ["Power Cables", " Telecom Cables ", "Power Cables", 4, ""]}')
+    assert step == {"action": "ask", "question": "Which cables?", "options": ["Power Cables", "Telecom Cables"]}
+
+
+def test_parse_step_refuses_an_ask_without_a_question():
+    assert checks.parse_step('{"action": "ask", "question": " ", "options": ["a"]}') is None
+
+
+def test_parse_step_reads_yes_and_no():
+    assert checks.parse_step('{"action": "yes", "reply": "Done."}') == {"action": "yes", "reply": "Done."}
+    assert checks.parse_step('{"action": "no"}') == {"action": "no", "reply": ""}
+
+
+def test_parse_step_reads_a_measure_of_one_or_two_layers():
+    assert checks.parse_step('{"action": "measure", "op": "Overlap", "a": " E4 ", "b": "E9"}') == {
+        "action": "measure", "op": "overlap", "a": "E4", "b": "E9"}
+    assert checks.parse_step('{"action": "measure", "op": "count", "a": "E4"}')["b"] is None
+
+
+def test_parse_step_refuses_a_measure_with_an_unknown_op_or_no_layer():
+    assert checks.parse_step('{"action": "measure", "op": "buffer", "a": "E4"}') is None
+    assert checks.parse_step('{"action": "measure", "op": "area"}') is None
