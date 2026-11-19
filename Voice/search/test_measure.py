@@ -94,7 +94,7 @@ def test_against_compares_one_layer_with_each_other_layer():
     assert result["value"] == 2
     assert result["details"] == ["Natura", "Cables"]
     assert "Natura: 0.50 km² shared" in result["line"]
-    assert "Cables: 1 shapes touch it: Farm" in result["line"]
+    assert "Cables: touched by 1 shape: Farm" in result["line"]
     assert "Wrecks: no contact, closest 4.0 km" in result["line"]
     assert "Empty: nothing of it on the map" in result["line"]
 
@@ -133,3 +133,75 @@ def test_a_broken_geometry_is_skipped_not_fatal():
     found = shapes(bowtie, nothing)
     assert len(found) == 1
     assert found[0].geometry.area == 500_000
+
+
+def point(x: float, y: float, name: str = "") -> dict:
+    return {"type": "Feature", "properties": {"name": name}, "geometry": {"type": "Point", "coordinates": [x, y]}}
+
+
+def test_compare_matches_shapes_in_both_and_names_the_ones_only_in_one():
+    first = shapes(square(0, 0, 1000, "Alpha"), square(3000, 0, 1000, "Beta"))
+    second = shapes(square(100, 0, 1000, "Alpha 2"), square(6000, 0, 1000, "Gamma"))
+    result = measure.answer("compare", "Farms (team GeoServer)", first, "Farms (EMODnet)", second)
+    assert result["value"] == 1
+    assert "has 2 shapes on the map's area and Farms (EMODnet) has 2: 1 of the first and 1 of the second match" in result["line"]
+    assert "Only in Farms (team GeoServer): 1 shape: Beta." in result["line"]
+    assert "Only in Farms (EMODnet): 1 shape: Gamma." in result["line"]
+    assert "0.90 km² in both" in result["line"]
+    assert result["details"] == ["Beta", "Gamma"]
+
+
+def test_compare_matches_one_shape_with_the_parcels_it_is_drawn_as_in_the_other():
+    whole = shapes(square(0, 0, 2000, "Farm"))
+    parcels = shapes(square(0, 0, 1000), square(1000, 0, 1000), square(0, 1000, 1000), square(1000, 1000, 1000))
+    result = measure.answer("compare", "A", whole, "B", parcels)
+    assert result["value"] == 1
+    assert "has 1 shape on the map's area and B has 4: 1 of the first and 4 of the second match" in result["line"]
+    assert "Only in" not in result["line"]
+
+
+def test_compare_does_not_match_a_shape_that_only_overlaps_a_little():
+    result = measure.answer("compare", "A", shapes(square(0, 0, 1000)), "B", shapes(square(600, 0, 1000)))
+    assert result["value"] == 0
+
+
+def test_compare_matches_lines_within_100_m_and_not_further():
+    first = shapes(line([[0, 500], [3000, 500]], "Near"), line([[0, 5000], [3000, 5000]], "Far"))
+    second = shapes(line([[0, 550], [3000, 550]]), line([[0, 5600], [3000, 5600]]))
+    result = measure.answer("compare", "A", first, "B", second)
+    assert result["value"] == 1
+    assert "Only in A: 1 shape: Far." in result["line"]
+    assert "Lengths: 6.0 km and 6.0 km." in result["line"]
+
+
+def test_compare_matches_points_within_100_m():
+    first = shapes(point(1000, 1000, "Here"), point(5000, 5000, "There"))
+    second = shapes(point(1080, 1000))
+    result = measure.answer("compare", "A", first, "B", second)
+    assert result["value"] == 1
+    assert "Only in A: 1 shape: There." in result["line"]
+
+
+def test_compare_of_areas_with_lines_is_refused_in_words():
+    with pytest.raises(Refused) as refused:
+        measure.answer("compare", "Farms", shapes(square(0, 0, 1000)), "Cables", shapes(line([[0, 0], [10, 10]])))
+    assert refused.value.status == 422
+    assert "Farms holds areas and Cables holds lines" in refused.value.message
+
+def test_describe_reads_the_servers_description():
+    layer = {"source": "emodnet", "spoken": "Wind Farms (Polygons)", "abstract": "Offshore wind farms in Europe."}
+    result = measure.describe(layer)
+    assert result["line"] == "Wind Farms (Polygons) (EMODnet), as its server describes it: Offshore wind farms in Europe."
+    assert result["value"] is None
+
+
+def test_describe_says_when_the_server_gives_none():
+    layer = {"source": "geoserver", "spoken": "Wind Farms"}
+    assert measure.describe(layer)["line"] == "Wind Farms (team GeoServer) has no description on its server."
+
+
+def test_a_long_description_is_cut_at_a_sentence_end():
+    text = "One sentence here. " * 200
+    short = measure.shortened(text.strip())
+    assert len(short) <= measure.MAX_DESCRIPTION_CHARS + 2
+    assert short.endswith("here. …")
