@@ -38,6 +38,8 @@ from pathlib import Path
 import httpx
 
 CACHE = Path(os.getenv("CATALOGUE_CACHE", "/data/catalogue.json"))
+# The longest one server may take to send its whole layer list at start, before its saved list is used.
+SERVER_DEADLINE_S = 120
 
 GEOSERVER_LIST = "https://geo.mspchallenge.info/geoserver/gwc/service/wmts?REQUEST=GetCapabilities"
 
@@ -180,6 +182,14 @@ def wmts_box(element: ElementTree.Element) -> list[float] | None:
     return None
 
 
+def description_of(element: ElementTree.Element) -> str:
+    """A layer's written description (its Abstract) on one line, or "" when the server gives none."""
+    text = child_text(element, "Abstract")
+    if text is None:
+        return ""
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def wms_box(element: ElementTree.Element) -> list[float] | None:
     """A WMS 1.3.0 layer's area: its EX_GeographicBoundingBox, four separate numbers in degrees."""
     for child in element:
@@ -214,6 +224,7 @@ async def geoserver_layers(client: httpx.AsyncClient) -> list[dict]:
             continue
         title = child_text(element, "Title") or ""
         workspace = name.split(":")[0]
+        abstract = description_of(element)
         box = wmts_box(element)
         box_from = "layer"
         if box is None:
@@ -230,6 +241,7 @@ async def geoserver_layers(client: httpx.AsyncClient) -> list[dict]:
             "kind": "unknown",
             "box": box,
             "box_from": box_from,
+            "abstract": abstract,
         })
     return layers
 
@@ -338,6 +350,7 @@ async def emodnet_server_layers(client: httpx.AsyncClient, theme: str, url: str)
         if not name:
             continue
         title = re.sub(r"\s+", " ", child_text(element, "Title") or "")
+        abstract = description_of(element)
         box = wms_box(element)
         box_from = "layer"
         if box is None:
@@ -352,6 +365,7 @@ async def emodnet_server_layers(client: httpx.AsyncClient, theme: str, url: str)
             "kind": "unknown",
             "box": box,
             "box_from": box_from,
+            "abstract": abstract,
         }
 
         if shape_names is not None:
@@ -408,6 +422,19 @@ def saved_layers(source: str, group: str | None) -> list[dict]:
     return layers
 
 
+async def within_deadline(job, server: str) -> list[dict]:
+    """The server's layers, or [] when it takes longer than SERVER_DEADLINE_S in all.
+
+    httpx's timeout is per read, so a server that sends its list a trickle at a time never times out;
+    this deadline covers the whole answer, so one slow server cannot hold up the start.
+    """
+    try:
+        return await asyncio.wait_for(job, SERVER_DEADLINE_S)
+    except TimeoutError:
+        log.warning("%s took longer than %d s; using its saved list", server, SERVER_DEADLINE_S)
+        return []
+
+
 async def load_catalogue() -> tuple[list[dict], dict]:
     """Ask all 8 servers for their layers at once, and save the result.
 
@@ -419,9 +446,9 @@ async def load_catalogue() -> tuple[list[dict], dict]:
         "12 (did not answer, from the saved list)" when the saved ones were used.
     """
     async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
-        jobs = [geoserver_layers(client)]
+        jobs = [within_deadline(geoserver_layers(client), "GeoServer")]
         for theme, url in EMODNET_SERVERS.items():
-            jobs.append(emodnet_server_layers(client, theme, url))
+            jobs.append(within_deadline(emodnet_server_layers(client, theme, url), "EMODnet " + theme))
         answers = await asyncio.gather(*jobs)
 
     counts = {}

@@ -77,3 +77,13 @@ def test_a_saved_list_gets_the_current_server_addresses(tmp_path, monkeypatch):
     layer = catalogue.saved_layers("emodnet", "Physics")[0]
     assert layer["url"] == catalogue.EMODNET_SERVERS["Physics"]
     assert layer["wfs_url"] == "https://prod-geoserver.emodnet-physics.eu/geoserver/EMODnet/wfs"
+
+def test_a_description_is_kept_on_one_line():
+    element = ElementTree.fromstring("<Layer><Name>windfarmspoly</Name><Abstract>Offshore wind farms.\n\n"
+                                     + "  Updated   every year.</Abstract></Layer>")
+    assert catalogue.description_of(element) == "Offshore wind farms. Updated every year."
+
+
+def test_a_layer_without_a_description_gets_an_empty_one():
+    element = ElementTree.fromstring("<Layer><Name>windfarmspoly</Name></Layer>")
+    assert catalogue.description_of(element) == ""
