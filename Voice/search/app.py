@@ -52,6 +52,20 @@ few search words are about.
     Informative questions about one or two layers in the region (area, length, count, overlap,
     inside, distance), measured with Shapely in EPSG:3035 metres. Nothing changes on the map.
 
+    POST /plan     {"layers": {"farms": {"source": "emodnet", "name": "windfarmspoly"},
+                               "natura": {"source": "emodnet", "name": "natura2000areas"}},
+                    "steps": [{"op": "buffer", "of": "farms", "distance": 500, "as": "near"},
+                              {"op": "intersect", "of": "near", "with": "natura"}],
+                    "region": [...]}
+
+    200 -> {"kind": "shapes", "title": "...", "value": 96.4, "unit": "km²",
+            "line": "<the last step's sentence>", "steps": [{"as", "op", "title", "value", "unit", "line"}, ...],
+            "details": [], "layer": <one vector layer entry>, "objects": 5, "region": [...], "took_ms": 2100}
+
+    A short plan of operations that makes one new layer (plan.py; the menu is geoprocess.OPS). A
+    step works on a layer named in "layers" or on an earlier step's "as". Each layer is
+    downloaded once. The layer comes back in the answer and nothing is kept.
+
     GET  /health   whether the list is loaded and prepared, and what each server gave
 
 The list is fetched and prepared once, when the service starts, which takes about 18
@@ -73,11 +87,13 @@ from pydantic import BaseModel
 
 import area
 import catalogue
+import dataprocess
 import download
 import emodnet
 import geoserver
 import matching
 import measure
+import plan
 from refused import Refused
 
 MAX_PER_SERVER = 25
@@ -218,12 +234,28 @@ class LayerName(BaseModel):
 
 
 class MeasureRequest(BaseModel):
-    # One of measure.OPS: area, length, count, overlap, inside, distance, against.
+    # One of measure.OPS: area, length, count, overlap, inside, distance, against, compare, fields, stats, pairs,
+    # or describe (the server's written description, nothing downloaded).
     op: str
     a: LayerName
     b: LayerName | None = None
     # For "against": the layers to compare a with.
     others: list[LayerName] = []
+    # For "stats" and "top": the attribute to sum up or sort by.
+    field: str = ""
+    # For "shape": the name of the shape to describe. For "top": "highest" or "lowest", and how many.
+    name: str = ""
+    order: str = ""
+    count: int | None = None
+    # [minx, miny, maxx, maxy] in EPSG:3035. Left out, it is download.DEFAULT_REGION.
+    region: list[float] | None = None
+
+
+class PlanRequest(BaseModel):
+    # The plan's layers, under the names its steps use for them.
+    layers: dict[str, LayerName]
+    # [{"op": one of geoprocess.OPS, "of": name, "with": name, "distance": metres, "as": name}, ...]
+    steps: list[dict]
     # [minx, miny, maxx, maxy] in EPSG:3035. Left out, it is download.DEFAULT_REGION.
     region: list[float] | None = None
 
@@ -278,6 +310,13 @@ async def search(request: SearchRequest):
         for source in ("geoserver", "emodnet"):
             for layer in found["results"][source]:
                 layer["on_map"] = area.on_map(layer["box"], region_box)
+
+    # The descriptions run to 3,700 characters each, so a search says only whether there is one.
+    for source in ("geoserver", "emodnet"):
+        for layer in found["results"][source]:
+            has_description = bool(layer.get("abstract", ""))
+            layer.pop("abstract", None)
+            layer["has_description"] = has_description
 
     log.info("%r -> %d + %d layers (%d ms)", query, len(found["results"]["geoserver"]),
              len(found["results"]["emodnet"]), round((time.perf_counter() - started) * 1000))
@@ -376,6 +415,16 @@ def layer_named(named: LayerName) -> dict | None:
     return None
 
 
+def not_found_message(named: LayerName) -> str:
+    """Why a named layer cannot be used. A map layer from a config is not in the online catalogue, so the
+    sentence tells the model what to do instead: search the catalogue for it and use the found id."""
+    if named.map_name:
+        return (repr(named.map_name) + " is on the map but is not an online catalogue layer, so it cannot be "
+                + "downloaded by its map name. Search the catalogue for the same data under another name and use that id; "
+                + "if nothing found is the same data on the map's area, say this layer cannot be measured.")
+    return "no layer called " + repr(named.source + " " + named.name) + " in the layer list"
+
+
 @app.post("/measure")
 async def measure_layers(request: MeasureRequest):
     """Answer a question about one or two layers in the region, in one sentence (measure.py)."""
@@ -390,24 +439,72 @@ async def measure_layers(request: MeasureRequest):
         return JSONResponse({"error": problem}, status_code=400)
 
     layers = []
-    for named in [request.a, request.b] + list(request.others):
+    for named in [request.a, request.b]:
         if named is None:
             layers.append(None)
             continue
         layer = layer_named(named)
         if layer is None:
-            shown = named.map_name
-            if not shown:
-                shown = named.source + " " + named.name
-            message = "no layer called " + repr(shown) + " in the layer list"
-            return JSONResponse({"error": message}, status_code=404)
+            return JSONResponse({"error": not_found_message(named)}, status_code=404)
         layers.append(layer)
 
+    if request.op == "describe":
+        result = measure.describe(layers[0])
+        log.info("describe %s -> %d characters", result["line"][:60], len(result["line"]))
+        return result
+
+    # "against" compares with every other layer on the map; one that came from a config is not online, so it
+    # is left out and named in the answer instead of refusing the whole comparison.
+    others = []
+    not_online = []
+    for named in request.others:
+        layer = layer_named(named)
+        if layer is None:
+            not_online.append(named.map_name or named.name)
+            continue
+        others.append(layer)
+
     try:
-        result = await measure.measure_layers(request.op, layers[0], layers[1], region, layers[2:])
+        if request.op in dataprocess.MEASURE_OPS:
+            params = {"name": request.name, "order": request.order, "count": request.count}
+            result = await dataprocess.measure_layers(request.op, layers[0], layers[1], region, request.field, params)
+        else:
+            result = await measure.measure_layers(request.op, layers[0], layers[1], region, others, not_online)
     except Refused as refused:
         log.info("measure %s refused (%d): %s", request.op, refused.status, refused.message)
         return JSONResponse({"error": refused.message}, status_code=refused.status)
 
     log.info("measure %s -> %s %s (%d ms)", request.op, result["value"], result["unit"], result["took_ms"])
+    return result
+
+
+@app.post("/plan")
+async def run_plan(request: PlanRequest):
+    """Run a short plan of operations and answer with the layer its last step makes (plan.py)."""
+    if state.index is None:
+        return not_ready()
+
+    region = download.DEFAULT_REGION
+    if request.region is not None:
+        region = request.region
+    problem = region_problem(region)
+    if problem:
+        return JSONResponse({"error": problem}, status_code=400)
+
+    layers = {}
+    for key, named in request.layers.items():
+        layer = layer_named(named)
+        if layer is None:
+            return JSONResponse({"error": not_found_message(named)}, status_code=404)
+        layers[key] = layer
+
+    try:
+        result = await plan.run_plan(layers, request.steps, region)
+    except Refused as refused:
+        log.info("plan of %d steps refused (%d): %s", len(request.steps), refused.status, refused.message)
+        return JSONResponse({"error": refused.message}, status_code=refused.status)
+
+    log.info("plan of %d steps -> %s %s, %d objects (%d ms)", len(request.steps), result["value"],
+             result["unit"], result["objects"], result["took_ms"])
+    result["region"] = region
     return result

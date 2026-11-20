@@ -237,7 +237,7 @@ def usable_parts(geometry: dict, region: list[float]) -> tuple[list[tuple[list, 
 
 
 def build_entry(title: str, collection: dict, rules: list[dict] | None, region: list[float],
-                source: str = "emodnet") -> dict:
+                source: str = "emodnet", planned: list[dict] | None = None) -> dict:
     """Turn downloaded shapes and their legend into one AugGIS vector layer entry.
 
     Args:
@@ -246,6 +246,7 @@ def build_entry(title: str, collection: dict, rules: list[dict] | None, region: 
         rules: The legend's rules, or None when the legend did not load.
         region: [minx, miny, maxx, maxy] in EPSG:3035.
         source: "emodnet" or "geoserver", which the name ends with.
+        planned: Types already worked out (a computed layer's classes), used instead of the legend's.
 
     Returns:
         {"layer": the entry, "features": shapes downloaded, "objects": objects in the entry,
@@ -265,7 +266,11 @@ def build_entry(title: str, collection: dict, rules: list[dict] | None, region: 
     if tag is None:
         raise Refused(422, "Nothing from " + title + " lies in this region.")
 
-    planned, outcome = colours.plan_types(title, rules, tag)
+    if planned is None:
+        planned, outcome = colours.plan_types(title, rules, tag)
+    else:
+        planned = list(planned)
+        outcome = "types given"
 
     data = []
     skipped = 0
