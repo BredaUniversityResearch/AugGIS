@@ -21,10 +21,13 @@ LAYER_ACTIONS = ("show", "hide", "toggle")
 MAX_PICKS = 10
 
 # The questions the search service's /measure answers, and the ones that need a second layer.
-MEASURE_OPS = ("area", "length", "count", "overlap", "distance", "inside", "against")
-TWO_LAYER_OPS = ("overlap", "distance", "inside")
+MEASURE_OPS = ("area", "length", "count", "overlap", "distance", "inside", "against", "compare", "fields", "stats",
+               "pairs", "describe", "shape", "top", "count_in")
+TWO_LAYER_OPS = ("overlap", "distance", "inside", "compare", "pairs", "count_in")
 # The most answers an ask step may offer the user.
 MAX_CHOICES = 6
+# The most steps a plan may have. The same number as plan.MAX_STEPS in the search service.
+MAX_PLAN_STEPS = 6
 
 # The Belgian and southern Dutch coast, EPSG:3035, easting first: the region used when the
 # headset sends none. The same box as download.DEFAULT_REGION in the search service.
@@ -46,8 +49,10 @@ def read_json(text: str):
     The BUas model sometimes doubles every brace, {{"action": ..., [{{...}}]}}, as if it were
     filling in a template, so a reply that starts with {{ is read again with each pair made one.
     strict=False lets a reply written as several lines keep a real line break inside its text,
-    which strict JSON refuses.
+    which strict JSON refuses. A backslash written just before a real line break is not an escape
+    JSON knows, and valid JSON never holds one, so that pair is read as the escape backslash n.
     """
+    text = text.replace("\\\n", "\\n")
     try:
         return json.loads(text, strict=False)
     except ValueError:
@@ -119,7 +124,9 @@ def parse_step(reply: str) -> dict | None:
         {"action": "download", "id": str, "operations": list, "reply": str,
          "confirm": bool, "follows": int or None, "understood": str} or
         {"action": "undo", "turn": int or None, "reply": str} or
-        {"action": "measure", "op": one of MEASURE_OPS, "a": str, "b": str or None} or
+        {"action": "measure", "op": one of MEASURE_OPS, "a": str, "b": str or None, "field": str} or
+        {"action": "plan", "layers": {name: id}, "steps": [dict, ...]} (the steps are checked by the
+         search service) or
         {"action": "ask", "question": str, "options": [str, ...]} or
         {"action": "yes", "reply": str} or {"action": "no", "reply": str}.
         The lists, the ids and the turns are what the model wrote, not yet checked.
@@ -176,7 +183,33 @@ def parse_step(reply: str) -> dict | None:
             second = second.strip()
         else:
             second = None
-        return {"action": "measure", "op": op.strip().lower(), "a": first.strip(), "b": second}
+        field = step.get("field")
+        if not isinstance(field, str):
+            field = ""
+        name = step.get("name")
+        if not isinstance(name, str):
+            name = ""
+        order = step.get("order")
+        if not isinstance(order, str):
+            order = ""
+        return {"action": "measure", "op": op.strip().lower(), "a": first.strip(), "b": second, "field": field.strip(),
+                "name": name.strip(), "order": order.strip().lower(), "count": whole_number(step.get("count"))}
+
+    if step.get("action") == "plan":
+        raw_layers = step.get("layers")
+        if not isinstance(raw_layers, dict):
+            return None
+        layers = {}
+        for name, layer_id in raw_layers.items():
+            if isinstance(name, str) and name.strip() and isinstance(layer_id, str) and layer_id.strip():
+                layers[name.strip()] = layer_id.strip()
+        steps = step.get("steps")
+        if not layers or not isinstance(steps, list) or not steps or len(steps) > MAX_PLAN_STEPS:
+            return None
+        for one in steps:
+            if not isinstance(one, dict):
+                return None
+        return {"action": "plan", "layers": layers, "steps": steps}
 
     if step.get("action") == "ask":
         question = step.get("question")

@@ -6,7 +6,7 @@ and what was found in the online layer catalogue.
     POST /voice   multipart/form-data
         audio         the WAV file, 16 kHz mono PCM (or `text`, the sentence typed)
         layers        JSON array of the names of the layers on the map
-        conversation  the "conversation" object from the previous answer, or {} to start
+        conversation  the "state" of the previous answer, as JSON, or {} to start
         shown         optional, JSON array of the names of the layers that are on right now,
                       so an undo puts back the real earlier state
         trim          optional, "false" turns the silence filter off
@@ -28,7 +28,7 @@ and what was found in the online layer catalogue.
       "downloads": [],
       "measures": [],
       "searches": [{"query": "wind farms", "nothing_close": false}],
-      "conversation": {"id": "..."},
+      "state": {"history": [...], "found": [...], "turn": 4, ...},
       "problems": [],
       "timings_ms": {"stt": 650, "llm": 5400, "download": 0, "measure": 0, "total": 6100}
     }
@@ -45,10 +45,20 @@ and what was found in the online layer catalogue.
     the helper, and throws it away. "downloads" then holds its result, counts and one line:
         [{"ok": true, "source": "emodnet", "name": "windfarmspoly", "title": "Wind Farms (Polygons)",
           "kind": "shapes", "features": 48, "objects": 51,
-          "line": "Downloaded Wind Farms (Polygons) (Human Activities, EMODnet) on the helper: 48 shapes, 51 objects.",
+          "line": "Wind Farms (Polygons) (Human Activities, EMODnet) downloads: 48 shapes, 51 objects. Putting downloaded layers on the map is coming soon.",
           "took_ms": 900}]
     and "reply" is that line. A refusal is "ok": false with its sentence as the line. The
     download's time is in timings_ms "download", not in "llm".
+
+    mode ("group" or "private") and speaker are optional form fields: the group chat is shared by
+    the session and may change the map, the private chat may only ask (conversation.py).
+
+    POST /map-reset {"state", "speaker"}  write into a group chat's state that someone put the map back
+                                          as the session started -> {"response", "state"}
+
+    The helper keeps no conversation: "conversation" is the "state" the previous answer gave (or {}),
+    and every answer gives the new "state" to keep. A headset keeps its private chat's; the session
+    host keeps the group chat's and shares it with the other headsets.
 
     GET /health   whether speech-to-text, the embedding model and the search answer
 
@@ -161,12 +171,14 @@ async def health():
 @app.post("/voice")
 async def voice(
     layers: str = Form("[]"),
-    conversation_ticket: str = Form("{}", alias="conversation"),
+    conversation_state: str = Form("{}", alias="conversation"),
     audio: UploadFile | None = File(None),
     text: str = Form(""),
     trim: str = Form("true"),
     region: str = Form(""),
     shown: str = Form(""),
+    mode: str = Form("group"),
+    speaker: str = Form(""),
 ):
     """Take one spoken sentence and answer with what to do on the map and what was found.
 
@@ -175,7 +187,7 @@ async def voice(
 
     Args:
         layers: JSON array of the names of the layers in the caller's session.
-        conversation_ticket: The "conversation" from the previous answer, or {} to start one.
+        conversation_state: The "state" of the previous answer, as JSON, or {} to start a conversation.
         audio: The WAV file, 16 kHz mono PCM. Leave out to send text instead.
         text: The sentence as text, used when there is no audio.
         trim: "false", "0", "off" or "no" turns Whisper's silence filter off.
@@ -184,6 +196,8 @@ async def voice(
             result with "ok" false; the rest of the sentence still works.
         shown: JSON array of the names of the layers that are on right now, so a change can be
             undone to the real earlier state. Empty means not sent.
+        mode: "group" (the session's shared chat, which may change the map) or "private" (questions only).
+        speaker: Who is speaking, such as "Headset 2", shown to the others in the group chat.
 
     Returns:
         The transcript, the operations to apply to the map, the catalogue layers found per
@@ -212,10 +226,10 @@ async def voice(
             return JSONResponse({"error": "shown must be a JSON array of strings"}, status_code=400)
 
     try:
-        ticket = json.loads(conversation_ticket)
+        state = json.loads(conversation_state)
     except ValueError:
-        ticket = None
-    if not isinstance(ticket, dict):
+        state = None
+    if not isinstance(state, dict):
         return JSONResponse({"error": "conversation must be a JSON object"}, status_code=400)
 
     # Only a download uses the region, so an unreadable one refuses only a download, as its result.
@@ -257,7 +271,9 @@ async def voice(
             "downloads": [],
             "measures": [],
             "searches": [],
-            "conversation": ticket,
+            "state": state,
+            "mode": mode,
+            "speaker": speaker,
             "problems": [],
             "timings_ms": {"stt": stt_ms, "llm": 0, "download": 0, "measure": 0,
                            "total": round((time.perf_counter() - started) * 1000)},
@@ -265,8 +281,8 @@ async def voice(
 
     stage = time.perf_counter()
     try:
-        result = await conversation.turn(transcript, map_layers, ticket, download_region, region_problem,
-                                         shown_layers)
+        result = await conversation.turn(transcript, map_layers, state, download_region, region_problem,
+                                         shown_layers, mode.strip().lower(), speaker.strip())
     except Exception as exc:
         log.exception("conversation failed")
         return JSONResponse({"error": f"language model or search unavailable: {exc}", "transcript": transcript},
@@ -300,6 +316,26 @@ async def voice(
         log.info("voice measure %s %s %s -> %s", done["op"], done["a"], done["b"], done["line"])
     log.info("voice reply %r (%s)", result["reply"], result.get("kind", ""))
     return result
+
+
+@app.post("/map-reset")
+async def map_reset(request: Request):
+    """Write into a group chat's state that someone put the map back as the session started.
+
+    {"state": the group chat's state, "speaker": "Headset 2"} -> {"response": the turn to show, "state": the new one}.
+    """
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "send {\"state\": the group chat's state, \"speaker\": who}"}, status_code=400)
+    speaker = body.get("speaker")
+    if not isinstance(speaker, str):
+        speaker = ""
+    done = conversation.map_reset(body.get("state"), speaker.strip())
+    log.info("map reset by %s noted in a group chat at turn %d", done["response"]["speaker"], done["response"]["turn"])
+    return done
 
 
 async def pass_on(path: str, request: Request) -> Response:

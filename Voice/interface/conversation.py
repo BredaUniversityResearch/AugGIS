@@ -4,13 +4,14 @@ The model decides what the sentence asks for. It works in steps, each one line o
 
     {"action": "search", "query": "bathymetry"}                 search the layer catalogue
     {"action": "measure", "op": "overlap", "a": "E4", "b": "E9"}   measure found layers, then go on
+    {"action": "plan", "layers": {...}, "steps": [...]}            make a new layer, then go on
     {"action": "answer", "operations": [...], "layers": [...], "reply": "..."}   finished
     {"action": "download", "id": "E4", "operations": [...], "reply": "..."}   finished, download one layer
     {"action": "undo", "turn": 3, "reply": "..."}               finished, undo that turn's change
     {"action": "ask", "question": "...", "options": [...]}      finished, ask the user back
     {"action": "yes", "reply": "..."} / {"action": "no", ...}   finished, settle the waiting change
 
-After a search or a measure the result is sent back to the model and it gives its next step. An
+After a search, a measure or a plan the result is sent back to the model and it gives its next step. An
 answer can change layers on the map ("operations"), list catalogue layers it found
 ("layers"), or both, and always says something back ("reply"). It may also carry "confirm",
 "follows" (the earlier turn it builds on) and "understood" (how it read the request).
@@ -30,29 +31,39 @@ for the caller's region, here on the helper, exactly as layers.py does. Only cou
 line of text go back to the caller (download_result); the downloaded layer itself is thrown
 away, so nothing is written, kept or sent to a headset.
 
-The conversation is kept in one place: here, in memory, per conversation id, for the length of a
-session (CONVERSATIONS). It holds the whole history (every sentence, every search result, every
-step the model took, every download's result line) and what the helper checks against: the ids
-the searches found and the catalogue version they belong to. The caller hands back only the id
-with its next sentence: {"id": "..."}.
+The helper keeps nothing between sentences, the way a language model API keeps nothing between
+calls. The conversation's state (every sentence, every search result, every step the model took,
+every download's result line, the map changes with how to undo them, a change waiting for a yes, and
+what the helper checks against: the ids the searches found and their catalogue version) travels with
+each sentence as "state" and comes back updated. Whoever owns the conversation keeps it: a headset
+its private chat, the session host the group chat. A helper restart therefore loses nothing.
 
 Every sentence starts a fresh BUas conversation and sends it the instructions and the whole
 history, so the model always sees everything. BUas also stores what it is sent, which cannot be
-switched off, but that copy is never used again. A helper restart forgets the history, which
-costs a repeated request, never a change to the map.
+switched off, but that copy is never used again.
+
+Two kinds of chat. The group chat is the session's shared one and the only one that may do anything
+but ask: the map, downloads, undo, made layers. The private chat is one person's and only asks:
+search, measure and answer. A private turn that asks for anything else ends with a fixed reply
+written here, whatever the model says. map_reset writes into a group chat's state that someone put
+the map back as the session started.
+
+Making layers is coming soon: a plan step is read and its layers looked up, so the request is shown to
+be understood, but nothing is made (coming_soon); the reply says it is coming soon and what it would make.
 """
 
 import asyncio
 import json
 import os
 import time
-import uuid
 
 import httpx
 
 import checks
 
 VOICE_PROMPT_PATH = os.getenv("VOICE_PROMPT_PATH", "/app/voice-prompt.json")
+# The instructions sit beside the prompt file.
+INSTRUCTIONS_NAME = "voice-instructions.md"
 SEARCH_URL = os.getenv("SEARCH_URL", "http://search:8090")
 BUAS_URL = os.getenv("BUAS_URL", "https://ai-assistants.buas.nl/aioda-api/actions")
 BUAS_USER_KEY = os.getenv("BUAS_USER_KEY", "")
@@ -67,10 +78,24 @@ MAX_STEPS_PER_TURN = 6
 # A change to this many layers or more is asked about first. A guess, not a measurement.
 CONFIRM_FROM_LAYERS = 3
 
-# Each conversation, keyed by its id, and forgotten when unused this long, so a helper that runs
-# for weeks does not keep every session it ever served.
-CONVERSATIONS: dict[str, dict] = {}
-FORGET_AFTER_SECONDS = 12 * 60 * 60
+
+GROUP = "group"
+PRIVATE = "private"
+# What a private chat may not do, by the model's step, with the reason sent back to the model.
+# The private chat only asks: search, measure and answer. A step that would do more ends the turn with a
+# reply written here, not by the model, which kept promising "say it in the group chat and I'll make it"
+# for features that are coming soon.
+PRIVATE_FORBIDDEN = ("download", "plan", "undo", "yes", "no")
+PRIVATE_REPLIES = {
+    "download": "The private chat only answers questions, so nothing was downloaded. Downloads are done in the group chat.",
+    "plan": "The private chat only answers questions. Making new layers is coming soon, in the group chat.",
+    "undo": "The private chat only answers questions, so nothing was undone. Undo is done in the group chat.",
+    "yes": "The private chat only answers questions, and has no change waiting for a yes.",
+    "no": "The private chat only answers questions, and has no change waiting for a yes or no.",
+}
+MAP_RESET_LINE = "{who} reset the map to how the session started at {at}."
+MAP_RESET_FOR_MODEL = "Changes to the map before this can no longer be undone."
+PRIVATE_NO_MAP = "This is the private chat, so nothing on the map was changed: say it in the group chat to change it."
 
 ONLY_JSON = "Reply with only the one line of JSON."
 NEXT_STEP = "\n\nReply with your next step as one line of JSON."
@@ -79,6 +104,8 @@ NO_MORE_SEARCHES = "You have used all the searches for this turn. Give your answ
 NOT_FOUND_YET = ("No search in this conversation found a layer with the id {id}. Download only an id from "
                  + "your search results, or search first.")
 # Written into the history after a download, so the model knows how it went.
+# Said after every download that worked, so nobody looks for it on the map.
+DOWNLOAD_COMING_SOON = "Putting downloaded layers on the map is coming soon."
 DOWNLOAD_DONE = ("Your download gave: {line}\nIf the user asks whether it downloaded, answer yes or no "
                  + "from that line, plainly.")
 # A refusal's line starts with this, so the panel and the model both read the outcome first.
@@ -102,14 +129,21 @@ NOTHING_LEFT = "Nothing was changed: the layers of that change are no longer on 
 
 # Measures: what the model is told, and the start of a refused measure's line.
 MEASURED = "Your measure gave: {line}\nSay the result to the user in your answer, or measure again."
+# How the helper worked a measure out. The panel shows it in full; the answer gets one short clause of it.
+MEASURED_WORKING = ("Worked out as: {working}\nEnd your answer with one short clause saying how it was worked out, "
+                    + "with the numbers it used (\"that is 19,177 MW over 37 farms\").")
+# A layer on the table that came from a config is not online, so a measure of it uses the online layer a
+# search found, which may hold other data; the answer has to say so.
+MEASURED_ONLINE = ("This was measured on the online layer from {servers}, not on a layer on the table, which may "
+                   + "hold different data. Say that in your answer, naming the server.")
 NOT_MEASURED = "Not measured. "
 NOT_FOUND_TO_MEASURE = ("No search in this conversation found a layer with the id {id}. Measure only ids from "
                         + "your search results, or search first.")
 NEEDS_TWO_LAYERS = "The measure {op} needs two layers: give both \"a\" and \"b\"."
 NO_MORE_MEASURES = "You have used all the measures for this turn. Give your answer now, as one line of JSON."
-# A measure downloads the layers' shapes first, so it gets the same time as a download.
+# A measure downloads first, so it gets a download's time; spoken, it stops at 35 s, so 3 in a turn beat the headset's 120 s.
 MEASURE_TIMEOUT = 330
-MEASURE_DEADLINE = 75
+MEASURE_DEADLINE = 35
 
 # Put in front of the history, so the model reads it as what already happened.
 HISTORY = ("The conversation so far, oldest first. Earlier search results are in it: answer from them, or "
@@ -128,9 +162,14 @@ SERVER_WORDS = {"geoserver": "team GeoServer", "emodnet": "EMODnet"}
 
 
 def load_voice_prompt() -> dict:
-    """Read voice-prompt.json, on every request so an edit applies on a container restart."""
+    """Read voice-prompt.json, with voice-instructions.md as its "instructions", on every request so an
+    edit applies on a container restart."""
     with open(VOICE_PROMPT_PATH, encoding="utf-8") as fh:
-        return json.load(fh)
+        prompt = json.load(fh)
+    instructions_path = os.path.join(os.path.dirname(VOICE_PROMPT_PATH), INSTRUCTIONS_NAME)
+    with open(instructions_path, encoding="utf-8") as fh:
+        prompt["instructions"] = fh.read().strip() + "\n\n"
+    return prompt
 
 
 async def start_conversation(client: httpx.AsyncClient) -> str:
@@ -211,8 +250,12 @@ def results_message(found: dict) -> str:
     for source in ("geoserver", "emodnet"):
         for layer in found["results"][source]:
             on_map = layer.get("on_map", "unknown")
+            description = "no"
+            if layer.get("has_description", False):
+                description = "yes"
             lines.append(layer["id"] + ": " + layer["spoken"] + " (" + layer["group"] + "), closeness "
-                         + format(layer["meaning"], ".2f") + ", on the map's area: " + on_map)
+                         + format(layer["meaning"], ".2f") + ", on the map's area: " + on_map
+                         + ", description: " + description)
     return header + "\n".join(lines)
 
 
@@ -220,7 +263,7 @@ def search_results(found: dict) -> dict:
     """A search's results as the headset lists them: every layer of both servers, not only the picks.
 
     Returns:
-        {"geoserver": [{"id", "spoken", "group", "meaning", "on_map"}, ...], "emodnet": [...]},
+        {"geoserver": [{"id", "spoken", "group", "meaning", "on_map", "has_description"}, ...], "emodnet": [...]},
         in the order the search gave them, closest first.
     """
     results: dict[str, list[dict]] = {"geoserver": [], "emodnet": []}
@@ -232,6 +275,7 @@ def search_results(found: dict) -> dict:
                 "group": layer["group"],
                 "meaning": layer["meaning"],
                 "on_map": layer.get("on_map", "unknown"),
+                "has_description": layer.get("has_description", False),
             })
     return results
 
@@ -359,14 +403,15 @@ def download_result(layer: dict, status: int, body: dict, took_ms: int) -> dict:
     described = title
     if where:
         described = title + " (" + where + ")"
-    start = "Downloaded " + described + " on the helper: "
+    start = described + " downloads: "
 
     if body["kind"] == "picture":
-        line = start + "picture " + str(body["width"]) + "×" + str(body["height"]) + "."
+        line = start + "a picture of " + str(body["width"]) + "×" + str(body["height"]) + "."
     elif body["kind"] == "group":
         line = start + str(merged_members(body["members"])) + " layers merged, " + str(body["objects"]) + " objects."
     else:
         line = start + str(body["features"]) + " shapes, " + str(body["objects"]) + " objects."
+    line = line + " " + DOWNLOAD_COMING_SOON
 
     result["ok"] = True
     result["kind"] = body["kind"]
@@ -462,7 +507,7 @@ def measure_result(op: str, titles: list[str], status: int, body: dict, took_ms:
         false, "value" None and its sentence as "line".
     """
     result = {"ok": False, "op": op, "a": "", "b": "", "value": None, "unit": "", "line": "", "details": [],
-              "took_ms": took_ms}
+              "working": "", "took_ms": took_ms}
     if titles:
         result["a"] = titles[0]
     if len(titles) > 1:
@@ -486,32 +531,48 @@ def measure_result(op: str, titles: list[str], status: int, body: dict, took_ms:
     unit = body.get("unit")
     if not isinstance(unit, str):
         unit = ""
+    working = body.get("working")
+    if not isinstance(working, str):
+        working = ""
     result["ok"] = True
     result["value"] = body.get("value")
     result["unit"] = unit
     result["line"] = line
     result["details"] = details
+    result["working"] = working
     return result
 
 
-async def measure_on_map(op: str, map_names: list[str], others: list[str], region: list[float] | None,
-                         region_problem: str = "") -> dict:
-    """Measure layers that are on the map, by their names there; "against" compares the first with others.
+def lower_names(names: list[str]) -> list[str]:
+    lowered = []
+    for name in names:
+        lowered.append(name.strip().lower())
+    return lowered
 
-    Works for layers the helper downloaded, whose map names are their spoken titles and server.
-    Every failure comes back as a result with "ok" false, as in measure_found.
+
+async def measure_refs(op: str, refs: list[dict], titles: list[str], others: list[str], region: list[float] | None,
+                       region_problem: str = "", field: str = "", settings: dict | None = None) -> dict:
+    """Measure one or two layers on the search service, each named by its map name ({"map_name"}) or by its
+    source and name (a layer a search found), and keep its measure_result. "against" compares the first with
+    the other layers on the map, by their map names.
+
+    Every way it can go wrong, the search service down included, comes back as a result with "ok" false, so
+    the model and the caller always get a line.
     """
     if region is None:
         message = "Nothing was measured, because the map's region the headset sent is unreadable: " + region_problem
-        return measure_result(op, map_names, 400, {"error": message}, 0)
+        return measure_result(op, titles, 400, {"error": message}, 0)
 
     second = None
-    if len(map_names) > 1:
-        second = {"map_name": map_names[1]}
+    if len(refs) > 1:
+        second = refs[1]
     other_names = []
     for name in others:
         other_names.append({"map_name": name})
-    body = {"op": op, "a": {"map_name": map_names[0]}, "b": second, "others": other_names, "region": region}
+    body = {"op": op, "a": refs[0], "b": second, "others": other_names, "region": region, "field": field}
+    # "name" for shape; "order" and "count" for top.
+    if settings is not None:
+        body.update(settings)
     started = time.perf_counter()
     async with httpx.AsyncClient(timeout=MEASURE_TIMEOUT) as client:
         try:
@@ -519,88 +580,12 @@ async def measure_on_map(op: str, map_names: list[str], others: list[str], regio
         except TimeoutError:
             took_ms = round((time.perf_counter() - started) * 1000)
             message = "The measure took longer than " + str(MEASURE_DEADLINE) + " seconds, so the helper stopped it."
-            return measure_result(op, map_names, 0, {"error": message}, took_ms)
+            return measure_result(op, titles, 0, {"error": message}, took_ms)
         except httpx.HTTPError as exc:
             took_ms = round((time.perf_counter() - started) * 1000)
             message = "The measure did not finish: the search service did not answer (" + type(exc).__name__ + ")."
-            return measure_result(op, map_names, 0, {"error": message}, took_ms)
+            return measure_result(op, titles, 0, {"error": message}, took_ms)
     took_ms = round((time.perf_counter() - started) * 1000)
-    try:
-        answer = response.json()
-    except ValueError:
-        answer = {}
-    if not isinstance(answer, dict):
-        answer = {}
-    return measure_result(op, map_names, response.status_code, answer, took_ms)
-
-
-async def measure_found(op: str, layer_ids: list[str], version: str, region: list[float] | None,
-                        region_problem: str = "") -> dict:
-    """Measure one or two layers a search found, on the search service, and keep its measure_result.
-
-    Every way it can go wrong, the search service down included, comes back as a result with "ok"
-    false, so the model and the caller always get a line.
-
-    Args:
-        op: One of checks.MEASURE_OPS.
-        layer_ids: The ids, a first, then b for a question about two layers. A search in this
-            conversation returned each.
-        version: The catalogue version that search was in.
-        region: [minx, miny, maxx, maxy] in EPSG:3035, or None when the caller's was unreadable.
-        region_problem: What was wrong with the caller's region, when region is None.
-    """
-    async with httpx.AsyncClient(timeout=MEASURE_TIMEOUT) as client:
-        try:
-            response = await client.post(f"{SEARCH_URL}/layers", json={"ids": layer_ids})
-            response.raise_for_status()
-            looked_up = response.json()
-            looked_up_version = looked_up["version"]
-            looked_up_layers = looked_up["layers"]
-        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            message = ("The search service could not look up " + " and ".join(layer_ids) + " ("
-                       + type(exc).__name__ + ").")
-            return measure_result(op, layer_ids, 0, {"error": message}, 0)
-
-        if looked_up_version != version:
-            message = "The layer list has changed since that search, so the ids mean other layers now. Search again."
-            return measure_result(op, layer_ids, 409, {"error": message}, 0)
-
-        by_id = {}
-        for layer in looked_up_layers:
-            by_id[layer["id"]] = layer
-        layers = []
-        for layer_id in layer_ids:
-            if layer_id not in by_id:
-                message = "The layer list has no layer " + layer_id + ". Search again."
-                return measure_result(op, layer_ids, 404, {"error": message}, 0)
-            layers.append(by_id[layer_id])
-
-        titles = []
-        for layer in layers:
-            titles.append(layer["spoken"])
-
-        if region is None:
-            message = "Nothing was measured, because the map's region the headset sent is unreadable: " + region_problem
-            return measure_result(op, titles, 400, {"error": message}, 0)
-
-        second = None
-        if len(layers) > 1:
-            second = {"source": layers[1]["source"], "name": layers[1]["name"]}
-        body = {"op": op, "a": {"source": layers[0]["source"], "name": layers[0]["name"]}, "b": second,
-                "region": region}
-        started = time.perf_counter()
-        try:
-            response = await asyncio.wait_for(client.post(f"{SEARCH_URL}/measure", json=body), MEASURE_DEADLINE)
-        except TimeoutError:
-            took_ms = round((time.perf_counter() - started) * 1000)
-            message = "The measure took longer than " + str(MEASURE_DEADLINE) + " seconds, so the helper stopped it."
-            return measure_result(op, titles, 0, {"error": message}, took_ms)
-        except httpx.HTTPError as exc:
-            took_ms = round((time.perf_counter() - started) * 1000)
-            message = "The measure did not finish: the search service did not answer (" + type(exc).__name__ + ")."
-            return measure_result(op, titles, 0, {"error": message}, took_ms)
-        took_ms = round((time.perf_counter() - started) * 1000)
-
     try:
         answer = response.json()
     except ValueError:
@@ -611,8 +596,7 @@ async def measure_found(op: str, layer_ids: list[str], version: str, region: lis
 
 
 def new_state() -> dict:
-    return {"history": [], "found": [], "scores": {}, "version": "", "turn": 0, "changes": [], "waiting": None,
-            "used_at": 0.0}
+    return {"history": [], "found": [], "scores": {}, "version": "", "turn": 0, "changes": [], "waiting": None}
 
 
 def operations_text(operations: list[dict]) -> str:
@@ -686,16 +670,20 @@ def reverse_of(operations: list[dict], shown: list[str] | None) -> list[dict]:
     return reverse
 
 
-def take_change(changes: list[dict], turn_number: int | None) -> dict | None:
-    """Remove and return the change to undo: that turn's, or the latest one when no turn is named."""
+def take_change(changes: list[dict], turn_number: int | None, speaker: str) -> dict | None:
+    """Remove and return the change to undo: that turn's, or with no turn named the speaker's own latest
+    change, or the latest change of anyone when the speaker made none."""
     if not changes:
         return None
-    if turn_number is None:
-        return changes.pop()
-    for index, change in enumerate(changes):
-        if change["turn"] == turn_number:
+    if turn_number is not None:
+        for index, change in enumerate(changes):
+            if change["turn"] == turn_number:
+                return changes.pop(index)
+        return None
+    for index in range(len(changes) - 1, -1, -1):
+        if changes[index].get("speaker") == speaker:
             return changes.pop(index)
-    return None
+    return changes.pop()
 
 
 def history_lines(history: list[dict]) -> str:
@@ -707,24 +695,6 @@ def history_lines(history: list[dict]) -> str:
         else:
             lines.append("AugGIS: " + entry["text"])
     return "\n".join(lines)
-
-
-def forget_old_conversations() -> None:
-    now = time.time()
-    old_keys = []
-    for conversation_id, state in CONVERSATIONS.items():
-        if now - state["used_at"] > FORGET_AFTER_SECONDS:
-            old_keys.append(conversation_id)
-    for conversation_id in old_keys:
-        del CONVERSATIONS[conversation_id]
-
-
-def state_of(conversation_id: str) -> dict:
-    """The kept conversation, or an empty one for a new id or after a restart."""
-    forget_old_conversations()
-    if conversation_id in CONVERSATIONS:
-        return CONVERSATIONS[conversation_id]
-    return new_state()
 
 
 def ours(text: str) -> dict:
@@ -756,7 +726,8 @@ def give_up(notes: dict, problem: str) -> dict:
 
 def recorded(notes: dict, operations: list[dict]) -> dict:
     """The values that record a change to the map, with its reverse, for undo."""
-    change = {"turn": notes["turn"], "did": operations, "undo": reverse_of(operations, notes["shown"])}
+    change = {"turn": notes["turn"], "did": operations, "undo": reverse_of(operations, notes["shown"]),
+              "speaker": notes["speaker"]}
     line = CHANGED.replace("{turn}", str(notes["turn"])).replace("{what}", operations_text(operations))
     return {"changes": notes["changes"] + [change], "history": notes["history"] + [ours(line)]}
 
@@ -772,6 +743,8 @@ async def start(notes: dict) -> dict:
     turn_message = prompt["turn"].replace("{turn}", str(notes["turn"]))
     turn_message = turn_message.replace("{layers}", json.dumps(notes["map_layers"]))
     turn_message = turn_message.replace("{sentence}", notes["sentence"])
+    turn_message = turn_message.replace("{speaker}", notes["speaker"])
+    turn_message = prompt["chat_" + notes["mode"]] + "\n" + turn_message
     if notes["asked"] is not None:
         change = operations_text(notes["asked"]["operations"])
         turn_message = turn_message + "\n" + WAITING_QUESTION.replace("{change}", change)
@@ -790,6 +763,7 @@ ROUTES = {
     "search": "search",
     "download": "download",
     "measure": "measure",
+    "plan": "plan",
     "answer": "check",
     "undo": "undo",
     "ask": "ask_back",
@@ -807,6 +781,11 @@ async def model(notes: dict) -> dict:
         values["next"] = "failed"
         return values
     values["history"] = notes["history"] + [{"who": "model", "text": json.dumps(step)}]
+    is_forbidden = notes["mode"] == PRIVATE and step["action"] in PRIVATE_FORBIDDEN
+    if is_forbidden:
+        values["problems"] = problems + ["the model tried to " + step["action"] + " in the private chat"]
+        values["next"] = "refuse_private"
+        return values
     values["next"] = ROUTES[step["action"]]
     return values
 
@@ -864,12 +843,26 @@ async def download(notes: dict) -> dict:
             "next": "check"}
 
 
+FREE_MEASURES = ("fields", "describe")
+
+
+def counted_measures(notes: dict) -> int:
+    """The measures and plans this turn that count toward MAX_MEASURES_PER_TURN. A fields look-up or a
+    description does not: both only tell the model about a layer (a description downloads nothing at all), and
+    spending the budget on a fields look-up left no room for the step that needed it."""
+    count = 0
+    for done in notes["measures"]:
+        if done["op"] not in FREE_MEASURES:
+            count += 1
+    return count
+
+
 async def measure(notes: dict) -> dict:
     """Measure found layers, write the result into the history, and give it back to the model to word."""
     step = notes["step"]
     if out_of_steps(notes):
         return give_up(notes, "the model kept measuring and never answered")
-    if len(notes["measures"]) >= MAX_MEASURES_PER_TURN:
+    if counted_measures(notes) >= MAX_MEASURES_PER_TURN:
         return back_to_model(notes, NO_MORE_MEASURES)
 
     named = [step["a"]]
@@ -878,37 +871,276 @@ async def measure(notes: dict) -> dict:
             return back_to_model(notes, NEEDS_TWO_LAYERS.replace("{op}", step["op"]) + NEXT_STEP)
         named.append(step["b"])
 
-    # A layer on the map is measured by its own name, so the answer is about what is on the table.
-    on_map = {}
-    for name in notes["map_layers"]:
-        on_map[name.lower()] = name
-
-    map_names = []
+    # A layer on the map is named by its map name, a found one by its source and name; one request holds both.
+    found = await layer_refs(named, notes)
+    if found["unknown"]:
+        values = back_to_model(notes, NOT_FOUND_TO_MEASURE.replace("{id}", found["unknown"]) + NEXT_STEP)
+        problem = "the model asked to measure " + found["unknown"] + ", which is not on the map and no search found"
+        values["problems"] = notes["problems"] + [problem]
+        return values
     layer_ids = []
+    map_names = []
     for raw_id in named:
-        map_name = on_map.get(raw_id.strip().lower())
-        if map_name is not None:
-            map_names.append(map_name)
-            continue
         layer_id = checks.valid_download(raw_id, notes["found"])
-        if layer_id is None:
-            values = back_to_model(notes, NOT_FOUND_TO_MEASURE.replace("{id}", raw_id) + NEXT_STEP)
-            problem = "the model asked to measure " + raw_id + ", which is not on the map and no search found"
-            values["problems"] = notes["problems"] + [problem]
-            return values
-        layer_ids.append(layer_id)
+        is_on_map = raw_id.strip().lower() in lower_names(notes["map_layers"])
+        if is_on_map:
+            map_names.append(raw_id)
+        elif layer_id is not None:
+            layer_ids.append(layer_id)
 
     others = []
     if step["op"] == "against":
         for name in notes["map_layers"]:
-            if name not in map_names:
+            if name.lower() not in lower_names(map_names):
                 others.append(name)
 
-    if map_names and not layer_ids:
-        result = await measure_on_map(step["op"], map_names, others, notes["region"], notes["region_problem"])
+    if found["error"]:
+        result = measure_result(step["op"], found["titles"], 0, {"error": found["error"]}, 0)
     else:
-        result = await measure_found(step["op"], layer_ids, notes["version"], notes["region"], notes["region_problem"])
-    values = back_to_model(notes, MEASURED.replace("{line}", result["line"]) + NEXT_STEP)
+        settings = {"name": step.get("name", ""), "order": step.get("order", ""), "count": step.get("count")}
+        result = await measure_refs(step["op"], found["refs"], found["titles"], others, notes["region"],
+                                    notes["region_problem"], step["field"], settings)
+    message = MEASURED.replace("{line}", result["line"])
+    if result["working"]:
+        message = message + "\n" + MEASURED_WORKING.replace("{working}", result["working"])
+    if layer_ids and result["ok"]:
+        servers = []
+        for layer_id in layer_ids:
+            server = SERVER_WORDS.get(source_of(layer_id), "an online server")
+            if server not in servers:
+                servers.append(server)
+        message = message + "\n" + MEASURED_ONLINE.replace("{servers}", " and ".join(servers))
+    values = back_to_model(notes, message + NEXT_STEP)
+    values["measures"] = notes["measures"] + [result]
+    return values
+
+
+# Made layers: the start of a refused one's line, and what the model is told.
+REFUSED_MAKE = ("Your {what} gave: {line}\nNo layer was made. Say why to the user in your answer, or give another "
+                + "step.")
+NOT_MADE = "Not made. "
+NOT_FOUND_TO_MAKE = ("No layer on the map is called {id}, and no search in this conversation found a layer with "
+                     + "that id. Use names of layers on the map or ids from your search results, or search first.")
+
+
+async def layer_refs(raw_ids: list[str], notes: dict) -> dict:
+    """How to name each layer to the search service: by its name on the map, or by source and name.
+
+    Returns:
+        {"refs": [{"map_name": str} or {"source": str, "name": str}, ...], "titles": [str, ...],
+         "unknown": the first id that is neither on the map nor found by a search, or "",
+         "error": why the found ids could not be looked up, or ""}.
+    """
+    on_map = {}
+    for name in notes["map_layers"]:
+        on_map[name.lower()] = name
+
+    refs = []
+    titles = []
+    layer_ids = []
+    for raw_id in raw_ids:
+        map_name = on_map.get(raw_id.strip().lower())
+        if map_name is not None:
+            refs.append({"map_name": map_name})
+            titles.append(map_name)
+            continue
+        layer_id = checks.valid_download(raw_id, notes["found"])
+        if layer_id is None:
+            return {"refs": [], "titles": [], "unknown": raw_id, "error": ""}
+        refs.append({"id": layer_id})
+        titles.append(layer_id)
+        layer_ids.append(layer_id)
+
+    result = {"refs": refs, "titles": titles, "unknown": "", "error": ""}
+    if not layer_ids:
+        return result
+
+    async with httpx.AsyncClient(timeout=MEASURE_TIMEOUT) as client:
+        try:
+            response = await client.post(f"{SEARCH_URL}/layers", json={"ids": layer_ids})
+            response.raise_for_status()
+            looked_up = response.json()
+            looked_up_version = looked_up["version"]
+            looked_up_layers = looked_up["layers"]
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            result["error"] = ("The search service could not look up " + " and ".join(layer_ids) + " ("
+                               + type(exc).__name__ + ").")
+            return result
+
+    if looked_up_version != notes["version"]:
+        result["error"] = "The layer list has changed since that search, so the ids mean other layers now. Search again."
+        return result
+    by_id = {}
+    for layer in looked_up_layers:
+        by_id[layer["id"]] = layer
+    for index, ref in enumerate(refs):
+        if "id" not in ref:
+            continue
+        if ref["id"] not in by_id:
+            result["error"] = "The layer list has no layer " + ref["id"] + ". Search again."
+            return result
+        layer = by_id[ref["id"]]
+        refs[index] = {"source": layer["source"], "name": layer["name"]}
+        titles[index] = layer["spoken"]
+    return result
+
+
+def not_made(op: str, titles: list[str], message: str) -> dict:
+    """A measure_result for a layer that was not made, with its reason as the line."""
+    result = measure_result(op, titles, 0, {"error": message}, 0)
+    result["line"] = NOT_MADE + message
+    return result
+
+
+async def make_on_search(path: str, body: dict, op: str, titles: list[str]) -> dict:
+    """Ask the search service to make a layer, and give its answer in a measure_result's shape.
+
+    A made layer reaches the panel as a measure does: one sentence, a value and its unit. The
+    layer entry itself stays out of the result until a layer can be put on the map.
+
+    Not called while making layers is coming soon (coming_soon answers instead). Kept because it is the
+    call plan goes back to once a made layer can be put on the map, and the search service's /plan it
+    asks is built and tested.
+    """
+    started = time.perf_counter()
+    async with httpx.AsyncClient(timeout=MEASURE_TIMEOUT) as client:
+        try:
+            response = await asyncio.wait_for(client.post(f"{SEARCH_URL}{path}", json=body), MEASURE_DEADLINE)
+        except TimeoutError:
+            return not_made(op, titles, "Making the layer took longer than " + str(MEASURE_DEADLINE)
+                            + " seconds, so the helper stopped it.")
+        except httpx.HTTPError as exc:
+            return not_made(op, titles, "The layer was not made: the search service did not answer ("
+                            + type(exc).__name__ + ").")
+    took_ms = round((time.perf_counter() - started) * 1000)
+
+    try:
+        answer = response.json()
+    except ValueError:
+        answer = {}
+    if not isinstance(answer, dict):
+        answer = {}
+    steps = answer.get("steps")
+    if response.status_code == 200 and isinstance(steps, list):
+        lines = []
+        for done in steps:
+            if isinstance(done, dict) and isinstance(done.get("line"), str):
+                lines.append(done["line"])
+        if lines:
+            answer["line"] = " ".join(lines)
+    result = measure_result(op, titles, response.status_code, answer, took_ms)
+    if not result["ok"]:
+        result["line"] = result["line"].replace(NOT_MEASURED, NOT_MADE, 1)
+    return result
+
+
+COMING_SOON = "Coming soon: "
+COMING_SOON_FOR_MODEL = ("{line}\nMaking layers is not available yet. Tell the user in your answer that this "
+                         + "feature is coming soon, and say in plain words what you understood it would make.")
+# How each plan step is said in a coming-soon line: "{of}" and "{with}" are layer titles or earlier steps.
+STEP_WORDS = {
+    "buffer": "a {distance} zone around {of}",
+    "dissolve": "{of} melted into one shape",
+    "simplify": "{of} simplified",
+    "centroid": "a centre point for each shape of {of}",
+    "hull": "the outline around {of}",
+    "clip": "{of} cut to {with}",
+    "intersect": "the part of {of} inside {with}",
+    "difference": "{of} without {with}",
+    "union": "{of} and {with} as one area",
+    "symmetric_difference": "the area only one of {of} and {with} covers",
+    "merge": "{of} and {with} in one layer",
+    "combine": "{of} and {with} combined",
+    "filter": "the shapes of {of} where {field} {compare} {value}",
+    "select_inside": "the shapes of {of} that touch {with}",
+    "select_outside": "the shapes of {of} that do not touch {with}",
+    "overlay": "each overlap of {of} and {with}, with the data of both",
+    "count_in": "how many of {with} lie in each shape of {of}",
+    "nearest": "the nearest of {with} to each shape of {of}",
+    "normalize": "{field} of {of} normalised ({method})",
+    "rescale": "{field} of {of} rescaled",
+    "log": "{field} of {of} on a log scale",
+    "classify": "{of} coloured by {field}",
+    "heatmap": "a heatmap of {of} ({distance} radius)",
+    "peaks": "the peaks of {of}",
+    "top": "the {count} {order} {field} of {of}",
+}
+
+
+def step_words(one: dict, titles_by_name: dict) -> str:
+    """One plan step as words for the coming-soon line, such as "a heatmap of Wrecks (5,000 m radius)"."""
+    words = STEP_WORDS.get(str(one.get("op", "")), "a " + str(one.get("op", "")) + " of {of}")
+    distance = one.get("distance")
+    distance_text = "a"
+    if isinstance(distance, (int, float)) and not isinstance(distance, bool):
+        distance_text = format(round(distance), ",") + " m"
+    fills = {"{of}": one.get("of"), "{with}": one.get("with"), "{distance}": distance_text,
+             "{field}": one.get("field"), "{compare}": one.get("compare"), "{value}": one.get("value"),
+             "{method}": one.get("method"), "{count}": one.get("count", 5), "{order}": one.get("order", "highest")}
+    for key, value in fills.items():
+        text = str(value)
+        if key in ("{of}", "{with}"):
+            text = titles_by_name.get(value, "that")
+        words = words.replace(key, text)
+    return words
+
+
+def coming_soon(steps: list, names: list[str], titles: list[str]) -> dict:
+    """A measure_result for a plan while making layers is not available: ok, no value, and a line saying what
+    it would have made, so a demo shows whether the request was understood."""
+    titles_by_name = {}
+    for index, name in enumerate(names):
+        titles_by_name[name] = titles[index]
+    parts = []
+    for one in steps:
+        if not isinstance(one, dict):
+            continue
+        parts.append(step_words(one, titles_by_name))
+        made_as = one.get("as")
+        if isinstance(made_as, str) and made_as:
+            titles_by_name[made_as] = "that"
+    line = COMING_SOON + ", then ".join(parts) + "."
+    result = measure_result("plan", titles, 200, {"line": line, "value": None, "unit": ""}, 0)
+    return result
+
+
+async def plan(notes: dict) -> dict:
+    """Read a plan of operations for a new layer and answer that making layers is coming soon, saying what it
+    would make. The layers it names are still looked up, so a plan with a layer no search found is refused."""
+    step = notes["step"]
+    if out_of_steps(notes):
+        return give_up(notes, "the model kept making layers and never answered")
+    if counted_measures(notes) >= MAX_MEASURES_PER_TURN:
+        return back_to_model(notes, NO_MORE_MEASURES)
+
+    names = list(step["layers"].keys())
+    raw_ids = []
+    for name in names:
+        raw_ids.append(step["layers"][name])
+    found = await layer_refs(raw_ids, notes)
+    if found["unknown"]:
+        values = back_to_model(notes, NOT_FOUND_TO_MAKE.replace("{id}", found["unknown"]) + NEXT_STEP)
+        problem = "the model planned with " + found["unknown"] + ", which is not on the map and no search found"
+        values["problems"] = notes["problems"] + [problem]
+        return values
+
+    if found["error"]:
+        result = not_made("plan", raw_ids, found["error"])
+    elif notes["region"] is None:
+        result = not_made("plan", found["titles"], "The map's region the headset sent is unreadable: "
+                          + notes["region_problem"])
+    else:
+        result = coming_soon(step["steps"], names, found["titles"])
+    plan_ops = []
+    for one in step["steps"]:
+        plan_ops.append(str(one.get("op", "")))
+    result["plan_ops"] = plan_ops
+
+    if result["ok"]:
+        message = COMING_SOON_FOR_MODEL.replace("{line}", result["line"])
+    else:
+        message = REFUSED_MAKE.replace("{what}", "plan").replace("{line}", result["line"])
+    values = back_to_model(notes, message + NEXT_STEP)
     values["measures"] = notes["measures"] + [result]
     return values
 
@@ -928,6 +1160,10 @@ async def check(notes: dict) -> dict:
     if step["operations"] and not operations:
         # The reply may still say a layer was changed, so the caller is told it was not.
         problems = problems + ["the model asked to change layers that are not on the map"]
+    refused_in_private = notes["mode"] == PRIVATE and bool(operations)
+    if refused_in_private:
+        problems = problems + ["the model asked to change the map in the private chat"]
+        operations = []
 
     pick_ids = []
     if step["action"] == "answer":
@@ -938,6 +1174,8 @@ async def check(notes: dict) -> dict:
         reply = notes["downloads"][-1]["line"]
     elif not reply and notes["measures"]:
         reply = measure_lines(notes["measures"])
+    if refused_in_private:
+        reply = PRIVATE_NO_MAP
 
     values = {"operations": operations, "pick_ids": pick_ids, "problems": problems, "reply": reply,
               "follows": earlier_turn(step["follows"], notes["turn"]), "understood": step["understood"]}
@@ -1024,7 +1262,7 @@ async def ask_back(notes: dict) -> dict:
 async def undo(notes: dict) -> dict:
     step = notes["step"]
     changes = list(notes["changes"])
-    undone = take_change(changes, step["turn"])
+    undone = take_change(changes, step["turn"], notes["speaker"])
     if undone is None and step["turn"] is None:
         return {"kind": "done", "reply": NOTHING_TO_UNDO, "next": "end"}
     if undone is None:
@@ -1032,12 +1270,24 @@ async def undo(notes: dict) -> dict:
 
     # Only layers still on the map can be put back.
     operations = checks.valid_operations(undone["undo"], notes["map_layers"])
-    reply = step["reply"]
-    if not reply:
-        reply = "Undone: " + operations_text(operations) + "."
+    whose = undone.get("speaker", "")
+    if whose == notes["speaker"]:
+        whose = "your"
+    elif whose:
+        whose = whose + "'s"
+    else:
+        whose = "the latest"
+    reply = "Undid " + whose + " change from turn " + str(undone["turn"]) + ": " + operations_text(operations) + "."
     line = UNDONE.replace("{turn}", str(undone["turn"])).replace("{what}", operations_text(operations))
     return {"changes": changes, "operations": operations, "kind": "undone", "reply": reply,
             "history": notes["history"] + [ours(line)], "next": "end"}
+
+
+async def refuse_private(notes: dict) -> dict:
+    """End a private turn whose step would do more than ask, with the fixed reply for that step."""
+    reply = PRIVATE_REPLIES[notes["step"]["action"]]
+    return {"operations": [], "kind": "done", "reply": reply, "history": notes["history"] + [ours(reply)],
+            "next": "end"}
 
 
 async def failed(notes: dict) -> dict:
@@ -1052,6 +1302,7 @@ STEPS = {
     "search": search,
     "download": download,
     "measure": measure,
+    "plan": plan,
     "check": check,
     "confirm": confirm,
     "apply": apply,
@@ -1059,17 +1310,19 @@ STEPS = {
     "drop_waiting": drop_waiting,
     "ask_back": ask_back,
     "undo": undo,
+    "refuse_private": refuse_private,
     "failed": failed,
 }
 
 # Which step may follow which. "end" is not a step: the runner stops there.
 EDGES = {
     "start": ("model",),
-    "model": ("search", "download", "measure", "check", "undo", "ask_back", "apply_waiting", "drop_waiting",
-              "failed"),
+    "model": ("model", "search", "download", "measure", "plan", "check", "undo", "ask_back", "apply_waiting",
+              "drop_waiting", "refuse_private", "failed"),
     "search": ("model", "failed"),
     "download": ("check", "model", "failed"),
     "measure": ("model", "failed"),
+    "plan": ("model", "failed"),
     "check": ("confirm", "apply"),
     "confirm": ("end",),
     "apply": ("end",),
@@ -1077,6 +1330,7 @@ EDGES = {
     "drop_waiting": ("end", "model", "failed"),
     "ask_back": ("end",),
     "undo": ("end",),
+    "refuse_private": ("end",),
     "failed": ("end",),
 }
 
@@ -1103,20 +1357,76 @@ async def run_steps(notes: dict) -> dict:
     return notes
 
 
-async def turn(sentence: str, map_layers: list[str], ticket: dict, region: list[float] | None = None,
-               region_problem: str = "", shown: list[str] | None = None) -> dict:
-    """Continue a person's conversation with one new sentence.
+
+
+def state_from(raw) -> dict:
+    """The conversation state a caller sent back, with every field present and of the right kind.
+
+    A missing or broken field starts empty, so a caller that sends {} starts a new conversation and a
+    state from an older helper still loads. Nothing in it is trusted for more than that: every id the
+    model names is still checked against the found ids, and every map change against the map's layers.
+    """
+    state = new_state()
+    if not isinstance(raw, dict):
+        return state
+    for key in ("history", "found", "changes"):
+        if isinstance(raw.get(key), list):
+            state[key] = raw[key]
+    if isinstance(raw.get("scores"), dict):
+        state["scores"] = raw["scores"]
+    if isinstance(raw.get("version"), str):
+        state["version"] = raw["version"]
+    if isinstance(raw.get("turn"), int) and not isinstance(raw.get("turn"), bool):
+        state["turn"] = raw["turn"]
+    if isinstance(raw.get("waiting"), dict):
+        state["waiting"] = raw["waiting"]
+    return state
+
+
+def map_reset(raw_state, speaker: str) -> dict:
+    """Write into a group chat's state that someone put the map back as the session started.
+
+    The headset that pressed Reset layers changes the map itself; this tells the model, whose earlier
+    changes can no longer be undone, so they are dropped, and so is a change waiting for a yes.
+
+    Returns:
+        {"response": a turn of kind "map_reset" to show, "state": the new state to keep}.
+    """
+    state = state_from(raw_state)
+    number = state["turn"] + 1
+    who = speaker
+    if not who:
+        who = "Someone"
+    line = MAP_RESET_LINE.replace("{who}", who).replace("{at}", time.strftime("%H:%M"))
+    response = {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": line, "kind": "map_reset",
+                "turn": number, "choices": [], "understood": "", "follows": None, "downloads": [], "measures": [],
+                "searches": [], "mode": GROUP, "speaker": who, "problems": [], "transcript": ""}
+    state["history"] = state["history"] + [ours(line + " " + MAP_RESET_FOR_MODEL)]
+    state["turn"] = number
+    state["changes"] = []
+    state["waiting"] = None
+    return {"response": response, "state": state}
+
+
+async def turn(sentence: str, map_layers: list[str], raw_state, region: list[float] | None = None,
+               region_problem: str = "", shown: list[str] | None = None, mode: str = GROUP,
+               speaker: str = "") -> dict:
+    """Continue a conversation with one new sentence. The helper keeps nothing: the caller sends the state
+    its last answer gave, and keeps the new one this answer gives.
 
     Args:
         sentence: What the person just said.
         map_layers: The names of the layers in the person's session, which may be shown or hidden.
-        ticket: The "conversation" from the previous answer ({"id": ...}), or {} to start a new one.
+        raw_state: The "state" of the previous answer, or {} to start a new conversation. The headset
+            keeps a private chat's; the session host keeps the group chat's.
         region: The session's [minx, miny, maxx, maxy] in EPSG:3035, for a download or a measure.
             None means checks.DEFAULT_REGION, unless region_problem says why it is missing.
         region_problem: What was wrong with the caller's region. Only a download or a measure is
             refused for it; showing, hiding and searching still work.
         shown: The names of the layers that are on right now, so a change can be undone to the
             real earlier state. None when the caller did not send them.
+        mode: GROUP or PRIVATE: whether this sentence may do more than ask.
+        speaker: Who said it, such as "Anna" or "Headset 2", shown to the others in the group chat.
 
     Returns:
         {"operations": [{"action": "hide", "layers": [...]}, ...] to apply to the map,
@@ -1132,7 +1442,8 @@ async def turn(sentence: str, map_layers: list[str], ticket: dict, region: list[
          "measures": [measure_result, ...], up to MAX_MEASURES_PER_TURN,
          "searches": [{"query", "nothing_close", "results"}, ...] run during this turn, each with
              every layer it found per server (search_results),
-         "conversation": the ticket to send back with the next sentence,
+         "state": the conversation's new state, to send back with the next sentence,
+         "mode", "speaker": as given,
          "problems": what went wrong on the way, such as a reply that was not a step. It can
              have entries although the turn worked, when a second try succeeded}
 
@@ -1143,17 +1454,20 @@ async def turn(sentence: str, map_layers: list[str], ticket: dict, region: list[
     """
     if region is None and not region_problem:
         region = list(checks.DEFAULT_REGION)
-
-    conversation_id = ticket.get("id")
-    if not isinstance(conversation_id, str) or not conversation_id:
-        conversation_id = uuid.uuid4().hex
-    state = state_of(conversation_id)
+    if mode != PRIVATE:
+        mode = GROUP
+    state = state_from(raw_state)
+    said_by = speaker
+    if not said_by:
+        said_by = "Someone"
 
     async with httpx.AsyncClient(timeout=180) as client:
         notes = {
             "prompt": load_voice_prompt(),
             "client": client,
             "sentence": sentence,
+            "speaker": said_by,
+            "mode": mode,
             "map_layers": map_layers,
             "region": region,
             "region_problem": region_problem,
@@ -1200,8 +1514,6 @@ async def turn(sentence: str, map_layers: list[str], ticket: dict, region: list[
     kept["turn"] = notes["turn"]
     kept["changes"] = notes["changes"]
     kept["waiting"] = notes["waiting"]
-    kept["used_at"] = time.time()
-    CONVERSATIONS[conversation_id] = kept
 
     return {
         "operations": notes["operations"],
@@ -1215,6 +1527,8 @@ async def turn(sentence: str, map_layers: list[str], ticket: dict, region: list[
         "downloads": notes["downloads"],
         "measures": notes["measures"],
         "searches": notes["searches"],
-        "conversation": {"id": conversation_id},
+        "state": kept,
+        "mode": mode,
+        "speaker": said_by,
         "problems": notes["problems"],
     }

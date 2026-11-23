@@ -7,6 +7,7 @@ containers.
 """
 
 import checks
+import conversation
 
 MAP_LAYERS = ["Population", "Bathymetry", "Shipping lanes", "Wind farms"]
 
@@ -58,6 +59,13 @@ def test_parse_step_reads_doubled_braces():
 def test_parse_step_reads_doubled_outer_braces_only():
     step = checks.parse_step('{{"action": "search", "query": "wind farms"}}')
     assert step == {"action": "search", "query": "wind farms"}
+
+
+def test_parse_step_reads_a_backslash_before_a_real_line_break():
+    # As the BUas model wrote it on 2026-11-17, a backslash before each line break of a list.
+    reply = '{"action": "answer", "operations": [], "layers": [], "reply": "14 shapes:\\\n• Mermaid\\\n• Norther"}'
+    step = checks.parse_step(reply)
+    assert step["reply"] == "14 shapes:\n• Mermaid\n• Norther"
 
 
 def test_parse_step_still_reads_nested_objects_that_end_in_two_braces():
@@ -253,10 +261,51 @@ def test_parse_step_reads_yes_and_no():
 
 def test_parse_step_reads_a_measure_of_one_or_two_layers():
     assert checks.parse_step('{"action": "measure", "op": "Overlap", "a": " E4 ", "b": "E9"}') == {
-        "action": "measure", "op": "overlap", "a": "E4", "b": "E9"}
+        "action": "measure", "op": "overlap", "a": "E4", "b": "E9", "field": "", "name": "", "order": "",
+        "count": None}
+    assert checks.parse_step('{"action": "measure", "op": "stats", "a": "E4", "field": " capacity "}')["field"] == "capacity"
     assert checks.parse_step('{"action": "measure", "op": "count", "a": "E4"}')["b"] is None
+    assert checks.parse_step('{"action": "measure", "op": "compare", "a": "G3", "b": "E4"}')["op"] == "compare"
 
 
 def test_parse_step_refuses_a_measure_with_an_unknown_op_or_no_layer():
     assert checks.parse_step('{"action": "measure", "op": "buffer", "a": "E4"}') is None
     assert checks.parse_step('{"action": "measure", "op": "area"}') is None
+
+
+def test_parse_step_reads_a_plan_with_its_layers_and_steps():
+    reply = ('{"action": "plan", "layers": {" farms ": " E4 ", "pipes": "E7"}, "steps": [{"op": "buffer", '
+             '"of": "pipes", "distance": 2000, "as": "near"}, {"op": "difference", "of": "farms", "with": "near"}]}')
+    step = checks.parse_step(reply)
+    assert step["action"] == "plan"
+    assert step["layers"] == {"farms": "E4", "pipes": "E7"}
+    assert len(step["steps"]) == 2
+
+
+def test_parse_step_refuses_a_plan_without_layers_or_steps_or_with_too_many():
+    assert checks.parse_step('{"action": "plan", "layers": {}, "steps": [{"op": "dissolve", "of": "a"}]}') is None
+    assert checks.parse_step('{"action": "plan", "layers": {"a": "E4"}, "steps": []}') is None
+    assert checks.parse_step('{"action": "plan", "layers": {"a": "E4"}, "steps": ["dissolve"]}') is None
+    many = ", ".join(['{"op": "dissolve", "of": "a"}'] * (checks.MAX_PLAN_STEPS + 1))
+    assert checks.parse_step('{"action": "plan", "layers": {"a": "E4"}, "steps": [' + many + ']}') is None
+
+def test_describe_is_a_one_layer_question():
+    assert "describe" in checks.MEASURE_OPS
+    assert "describe" not in checks.TWO_LAYER_OPS
+
+
+def test_search_results_say_which_layers_have_a_description():
+    found = {"query": "wind farms", "nothing_close": False,
+             "results": {"geoserver": [{"id": "G162", "spoken": "Wind Farms", "group": "North Sea", "meaning": 0.82,
+                                        "on_map": "yes", "has_description": False}],
+                         "emodnet": [{"id": "E204", "spoken": "Wind Farms (Polygons)", "group": "Human activities",
+                                      "meaning": 0.77, "on_map": "yes", "has_description": True}]}}
+    message = conversation.results_message(found)
+    assert "G162: Wind Farms (North Sea), closeness 0.82, on the map's area: yes, description: no" in message
+    assert "E204: Wind Farms (Polygons) (Human activities), closeness 0.77, on the map's area: yes, description: yes" in message
+    assert conversation.search_results(found)["emodnet"][0]["has_description"] is True
+
+
+def test_a_description_does_not_use_up_the_measure_budget():
+    notes = {"measures": [{"op": "describe"}, {"op": "fields"}, {"op": "area"}]}
+    assert conversation.counted_measures(notes) == 1

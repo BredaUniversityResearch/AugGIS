@@ -74,7 +74,7 @@ def test_shapes_give_their_counts_in_one_line():
     assert result == {
         "ok": True, "source": "emodnet", "name": "windfarmspoly", "title": "Wind Farms (Polygons)",
         "kind": "shapes", "features": 48, "objects": 51,
-        "line": "Downloaded Wind Farms (Polygons) (Human Activities, EMODnet) on the helper: 48 shapes, 51 objects.",
+        "line": "Wind Farms (Polygons) (Human Activities, EMODnet) downloads: 48 shapes, 51 objects. Putting downloaded layers on the map is coming soon.",
         "took_ms": 910,
     }
     assert_nothing_of_the_layer(result)
@@ -84,7 +84,7 @@ def test_a_group_counts_only_the_members_that_gave_objects():
     result = conversation.download_result(CABLES, 200, GROUP_ANSWER, 2000)
     assert result["ok"] is True
     assert result["kind"] == "group"
-    assert result["line"] == "Downloaded Telecom Cables 2026 (North Sea, team GeoServer) on the helper: 2 layers merged, 130 objects."
+    assert result["line"] == "Telecom Cables 2026 (North Sea, team GeoServer) downloads: 2 layers merged, 130 objects. Putting downloaded layers on the map is coming soon."
     assert result["features"] == 120
     assert result["objects"] == 130
     assert_nothing_of_the_layer(result)
@@ -96,7 +96,7 @@ def test_a_picture_gives_its_size_and_not_the_png():
     result = conversation.download_result(layer, 200, PICTURE_ANSWER, 800)
     assert result["ok"] is True
     assert result["kind"] == "picture"
-    assert result["line"] == "Downloaded Bathymetry Raster (North Sea, team GeoServer) on the helper: picture 1024×939."
+    assert result["line"] == "Bathymetry Raster (North Sea, team GeoServer) downloads: a picture of 1024×939. Putting downloaded layers on the map is coming soon."
     assert result["features"] == 0
     assert result["objects"] == 0
     assert_nothing_of_the_layer(result)
@@ -173,13 +173,31 @@ class Fake:
         return httpx.Response(404, json={"error": "no such path " + path})
 
 
+# Stands in for whoever keeps a conversation (a headset or the session host): each conversation's state by
+# a test id. The helper keeps nothing, so run_turn sends the kept state and keeps the state that comes back.
+STORE: dict[str, dict] = {}
+
+
+def kept_turn(sentence: str, layers: list[str], ticket: dict, region=None, region_problem: str = "",
+              shown=None) -> dict:
+    """conversation.turn with the state kept in STORE under the ticket's id; the answer gets {"id"} back."""
+    conversation_id = ticket.get("id")
+    if not conversation_id:
+        conversation_id = "new-" + str(len(STORE) + 1)
+    state = STORE.get(conversation_id, {})
+    result = asyncio.run(conversation.turn(sentence, layers, state, region, region_problem, shown))
+    STORE[conversation_id] = result["state"]
+    result["conversation"] = {"id": conversation_id}
+    return result
+
+
 def run_turn(monkeypatch, fake: Fake, sentence: str, ticket: dict, region=None) -> dict:
     def fake_client(**kwargs):
         return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
 
     monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
     monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
-    return asyncio.run(conversation.turn(sentence, ["Bathymetry"], ticket, region))
+    return kept_turn(sentence, ["Bathymetry"], ticket, region)
 
 
 FOUND_TICKET = {"id": "k1"}
@@ -190,7 +208,7 @@ EARLIER_SEARCH = ('Search results for "wind farms":\nE4: Wind Farms (Polygons) (
 @pytest.fixture(autouse=True)
 def conversation_k1_found_two_layers():
     """Conversation k1 searched for wind farms earlier and found E4 and G7; every test starts with only that."""
-    conversation.CONVERSATIONS.clear()
+    STORE.clear()
     state = conversation.new_state()
     state["history"] = [
         {"who": "auggis", "text": "The user said: find wind farms"},
@@ -200,10 +218,9 @@ def conversation_k1_found_two_layers():
     state["found"] = ["E4", "G7"]
     state["scores"] = {"E4": 0.9, "G7": 0.7}
     state["version"] = "v1"
-    state["used_at"] = time.time()
-    conversation.CONVERSATIONS["k1"] = state
+    STORE["k1"] = state
     yield
-    conversation.CONVERSATIONS.clear()
+    STORE.clear()
 
 
 def test_download_of_a_layer_found_earlier_gives_its_line_as_the_reply(monkeypatch):
@@ -213,14 +230,14 @@ def test_download_of_a_layer_found_earlier_gives_its_line_as_the_reply(monkeypat
 
     assert fake.downloads == [{"source": "emodnet", "name": "windfarmspoly", "region": region}]
     assert len(result["downloads"]) == 1
-    assert result["downloads"][0]["line"] == ("Downloaded Wind Farms (Polygons) (Human Activities, EMODnet) on the helper: "
-                                             + "48 shapes, 51 objects.")
+    assert result["downloads"][0]["line"] == ("Wind Farms (Polygons) (Human Activities, EMODnet) downloads: "
+                                             + "48 shapes, 51 objects. Putting downloaded layers on the map is coming soon.")
     assert result["reply"] == result["downloads"][0]["line"]
     assert_nothing_of_the_layer(result["downloads"][0])
     assert result["operations"] == []
     assert result["picks"] == {"geoserver": [], "emodnet": []}
     assert result["conversation"] == {"id": "k1"}
-    assert conversation.CONVERSATIONS["k1"]["found"] == ["E4", "G7"]
+    assert STORE["k1"]["found"] == ["E4", "G7"]
 
 
 def test_a_download_without_a_region_uses_the_belgian_box(monkeypatch):
@@ -330,25 +347,39 @@ def test_the_next_sentence_tells_the_model_how_the_download_went(monkeypatch):
     fake = Fake([{"action": "download", "id": "E4", "reply": ""}])
     first = run_turn(monkeypatch, fake, "download the first one", FOUND_TICKET)
     line = first["downloads"][0]["line"]
-    assert "Your download gave: " + line in conversation.CONVERSATIONS["k1"]["history"][-1]["text"]
+    assert "Your download gave: " + line in STORE["k1"]["history"][-1]["text"]
 
     fake = Fake([{"action": "answer", "operations": [], "layers": [], "reply": "It gave 48 shapes."}])
     run_turn(monkeypatch, fake, "did that work?", first["conversation"])
     assert "Your download gave: " + line in fake.messages[0]
 
 
-def test_the_caller_gets_only_an_id_and_the_helper_keeps_the_rest(monkeypatch):
-    conversation.CONVERSATIONS.clear()
+def test_the_caller_gets_the_whole_state_back_and_the_helper_keeps_nothing(monkeypatch):
     fake = Fake([
         {"action": "search", "query": "wind farms"},
         {"action": "answer", "operations": [], "layers": ["E4"], "reply": "Found them."},
     ])
-    result = run_turn(monkeypatch, fake, "find wind farms", {})
+    result = asyncio.run(run_turn_raw(monkeypatch, fake, "find wind farms", {}))
 
-    assert list(result["conversation"]) == ["id"]
-    kept = conversation.CONVERSATIONS[result["conversation"]["id"]]
-    assert kept["found"] == ["G7", "E4"]
-    assert len(kept["history"]) == 4
+    assert result["state"]["found"] == ["G7", "E4"]
+    assert len(result["state"]["history"]) == 4
+    assert "conversation" not in result
+
+
+async def run_turn_raw(monkeypatch, fake: Fake, sentence: str, state: dict) -> dict:
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
+    return await conversation.turn(sentence, ["Bathymetry"], state)
+
+
+def test_a_broken_state_starts_a_new_conversation():
+    state = conversation.state_from({"history": "not a list", "turn": "seven", "found": ["E4"]})
+    assert state["history"] == []
+    assert state["turn"] == 0
+    assert state["found"] == ["E4"]
 
 
 def test_every_sentence_sends_the_whole_history_to_a_fresh_model_conversation(monkeypatch):
@@ -364,33 +395,18 @@ def test_every_sentence_sends_the_whole_history_to_a_fresh_model_conversation(mo
     assert "You: " in message
 
 
-def test_a_helper_restart_forgets_the_history_but_the_sentence_still_works(monkeypatch):
-    conversation.CONVERSATIONS.clear()
-    fake = Fake([{"action": "answer", "operations": [], "layers": [], "reply": "Hidden."}])
-    result = run_turn(monkeypatch, fake, "hide bathymetry", FOUND_TICKET)
-
-    assert result["conversation"] == {"id": "k1"}
-    assert "The conversation so far" not in fake.messages[0]
-
-
-def test_a_conversation_unused_for_a_long_time_is_forgotten():
-    conversation.CONVERSATIONS["k1"]["used_at"] = time.time() - conversation.FORGET_AFTER_SECONDS - 1
-    assert conversation.state_of("k1")["found"] == []
-    assert "k1" not in conversation.CONVERSATIONS
-
-
 def test_the_layers_found_earlier_are_in_the_history_before_the_next_sentence(monkeypatch):
     fake = Fake([{"action": "answer", "operations": [], "layers": ["E4"], "reply": "• Wind Farms (Polygons)"}])
     run_turn(monkeypatch, fake, "only the EMODnet ones", FOUND_TICKET)
 
     message = fake.messages[0]
     assert "E4: Wind Farms (Polygons)" in message
-    assert message.index("E4: Wind Farms") < message.index("The user said: only the EMODnet ones")
+    assert message.index("E4: Wind Farms") < message.index("Someone said: only the EMODnet ones")
     assert fake.searches == []
 
 
 def test_a_new_conversation_has_no_history(monkeypatch):
-    conversation.CONVERSATIONS.clear()
+    STORE.clear()
     fake = Fake([{"action": "answer", "operations": [], "layers": [], "reply": "Hidden."}])
     run_turn(monkeypatch, fake, "hide bathymetry", {})
     assert "The conversation so far" not in fake.messages[0]
@@ -431,8 +447,8 @@ def test_a_failed_lookup_of_the_id_is_a_result_and_not_an_error(monkeypatch):
 
 
 def test_an_id_the_catalogue_does_not_have_is_not_called_a_changed_list(monkeypatch):
-    conversation.CONVERSATIONS["k1"]["found"] = ["G99"]
-    conversation.CONVERSATIONS["k1"]["scores"] = {"G99": 0.5}
+    STORE["k1"]["found"] = ["G99"]
+    STORE["k1"]["scores"] = {"G99": 0.5}
     fake = Fake([{"action": "download", "id": "G99", "reply": ""}])
     result = run_turn(monkeypatch, fake, "download the first one", FOUND_TICKET)
 
@@ -469,7 +485,7 @@ def test_a_download_slower_than_the_deadline_is_stopped(monkeypatch):
     monkeypatch.setattr(conversation, "DOWNLOAD_DEADLINE", 0.1)
     monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
     monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
-    result = asyncio.run(conversation.turn("download the first one", ["Bathymetry"], FOUND_TICKET, None))
+    result = kept_turn("download the first one", ["Bathymetry"], FOUND_TICKET)
 
     assert result["downloads"][0]["ok"] is False
     assert "took longer than 0.1 seconds" in result["downloads"][0]["line"]
@@ -484,8 +500,8 @@ def test_a_bad_region_refuses_only_the_download(monkeypatch):
 
     monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
     monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
-    result = asyncio.run(conversation.turn("hide bathymetry and download the first one", ["Bathymetry"],
-                                           FOUND_TICKET, None, "region must be 4 numbers"))
+    result = kept_turn("hide bathymetry and download the first one", ["Bathymetry"], FOUND_TICKET, None,
+                       "region must be 4 numbers")
 
     assert fake.downloads == []
     assert result["operations"] == [{"action": "hide", "layers": ["Bathymetry"]}]
@@ -497,7 +513,7 @@ def test_voice_does_not_refuse_a_sentence_for_a_bad_region(monkeypatch):
     app_module = load_interface_app()
     calls = []
 
-    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None):
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker=""):
         calls.append({"region": region, "problem": region_problem})
         return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": "", "downloads": [],
                 "searches": [], "conversation": ticket, "problems": []}
@@ -518,7 +534,7 @@ def test_voice_does_not_refuse_a_sentence_for_a_bad_region(monkeypatch):
 def test_the_download_time_is_not_counted_as_the_model_time(monkeypatch):
     app_module = load_interface_app()
 
-    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None):
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker=""):
         await asyncio.sleep(0.3)
         download = conversation.download_result(WIND_FARMS, 200, SHAPES_ANSWER, 250)
         return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": download["line"],
@@ -540,7 +556,7 @@ def run_map_turn(monkeypatch, fake: Fake, sentence: str, ticket: dict, shown) ->
 
     monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
     monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
-    return asyncio.run(conversation.turn(sentence, MAP, ticket, None, "", shown))
+    return kept_turn(sentence, MAP, ticket, None, "", shown)
 
 
 def test_the_reverse_of_a_hide_shows_only_the_layers_that_were_on():
@@ -566,7 +582,7 @@ def test_without_the_shown_layers_the_reverse_flips_each_action():
 
 
 def test_undo_puts_back_the_real_earlier_state(monkeypatch):
-    conversation.CONVERSATIONS.clear()
+    STORE.clear()
     fake = Fake([{"action": "answer", "operations": [{"action": "hide", "layers": ["Bathymetry", "Wind Farms"]}],
                   "layers": [], "reply": "Hidden."}])
     first = run_map_turn(monkeypatch, fake, "hide bathymetry and the wind farms", {}, ["Bathymetry"])
@@ -576,12 +592,12 @@ def test_undo_puts_back_the_real_earlier_state(monkeypatch):
 
     # Wind Farms was already off, so undo leaves it off.
     assert second["operations"] == [{"action": "show", "layers": ["Bathymetry"]}]
-    assert second["reply"] == "Put back."
+    assert second["reply"] == "Undid your change from turn 1: show Bathymetry."
     assert "Turn 1 changed the map: hide Bathymetry, Wind Farms." in fake.messages[0]
 
 
 def test_undo_by_turn_number_picks_that_change(monkeypatch):
-    conversation.CONVERSATIONS.clear()
+    STORE.clear()
     fake = Fake([{"action": "answer", "operations": [{"action": "hide", "layers": ["Bathymetry"]}], "layers": [],
                   "reply": "Hidden."}])
     first = run_map_turn(monkeypatch, fake, "hide bathymetry", {}, ["Bathymetry", "Shipping Lanes"])
@@ -593,13 +609,13 @@ def test_undo_by_turn_number_picks_that_change(monkeypatch):
     third = run_map_turn(monkeypatch, fake, "undo the bathymetry one", first["conversation"], [])
 
     assert third["operations"] == [{"action": "show", "layers": ["Bathymetry"]}]
-    assert third["reply"] == "Undone: show Bathymetry."
-    kept = conversation.CONVERSATIONS[first["conversation"]["id"]]
+    assert third["reply"] == "Undid your change from turn 1: show Bathymetry."
+    kept = STORE[first["conversation"]["id"]]
     assert [change["turn"] for change in kept["changes"]] == [2]
 
 
 def test_undo_with_nothing_to_undo_says_so_and_changes_nothing(monkeypatch):
-    conversation.CONVERSATIONS.clear()
+    STORE.clear()
     fake = Fake([{"action": "undo", "reply": "Undone."}])
     result = run_map_turn(monkeypatch, fake, "undo that", {}, [])
 
@@ -608,7 +624,7 @@ def test_undo_with_nothing_to_undo_says_so_and_changes_nothing(monkeypatch):
 
 
 def test_an_undone_change_cannot_be_undone_twice(monkeypatch):
-    conversation.CONVERSATIONS.clear()
+    STORE.clear()
     fake = Fake([{"action": "answer", "operations": [{"action": "hide", "layers": ["Bathymetry"]}], "layers": [],
                   "reply": "Hidden."}])
     first = run_map_turn(monkeypatch, fake, "hide bathymetry", {}, ["Bathymetry"])
@@ -650,7 +666,7 @@ def test_the_runner_stops_a_step_that_names_a_next_step_the_table_does_not_allow
     assert result["operations"] == []
     assert result["reply"] == conversation.NO_STEP_REPLY
     assert result["problems"][-1] == "the step ask_back named apply next, which the step table does not allow"
-    assert conversation.CONVERSATIONS["k1"]["changes"] == []
+    assert STORE["k1"]["changes"] == []
 
 
 def test_every_step_the_model_can_lead_to_is_in_the_table():
@@ -668,7 +684,7 @@ def test_a_change_of_3_layers_waits_for_a_yes(monkeypatch):
     assert result["kind"] == "confirm"
     assert result["operations"] == []
     assert result["reply"] == "This will " + HIDE_ALL_WORDS + ". Say yes or no."
-    kept = conversation.CONVERSATIONS["k1"]
+    kept = STORE["k1"]
     assert kept["waiting"] == {"turn": 1, "operations": [{"action": "hide", "layers": MAP}]}
     assert kept["changes"] == []
     assert "waits for a yes or no" in kept["history"][-1]["text"]
@@ -680,7 +696,7 @@ def test_the_model_can_ask_to_confirm_a_change_of_one_layer(monkeypatch):
 
     assert result["kind"] == "confirm"
     assert result["operations"] == []
-    assert conversation.CONVERSATIONS["k1"]["waiting"]["operations"] == [{"action": "hide", "layers": ["Bathymetry"]}]
+    assert STORE["k1"]["waiting"]["operations"] == [{"action": "hide", "layers": ["Bathymetry"]}]
 
 
 def test_a_change_of_2_layers_is_applied_at_once(monkeypatch):
@@ -700,10 +716,10 @@ def test_yes_applies_the_waiting_change_and_records_it_for_undo(monkeypatch):
     assert result["turn"] == 2
     assert result["operations"] == [{"action": "hide", "layers": MAP}]
     assert result["reply"] == "Done: " + HIDE_ALL_WORDS + "."
-    kept = conversation.CONVERSATIONS["k1"]
+    kept = STORE["k1"]
     assert kept["waiting"] is None
     assert kept["changes"] == [{"turn": 2, "did": [{"action": "hide", "layers": MAP}],
-                                "undo": [{"action": "show", "layers": ["Bathymetry", "Wind Farms"]}]}]
+                                "undo": [{"action": "show", "layers": ["Bathymetry", "Wind Farms"]}], "speaker": "Someone"}]
 
     undone = run_map_turn(monkeypatch, Fake([{"action": "undo", "reply": ""}]), "undo that", FOUND_TICKET, [])
     assert undone["kind"] == "undone"
@@ -718,7 +734,7 @@ def test_yes_skips_a_layer_that_left_the_map_since_the_question(monkeypatch):
         return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
 
     monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
-    result = asyncio.run(conversation.turn("yes", ["Bathymetry", "Wind Farms"], FOUND_TICKET, None, "", MAP))
+    result = kept_turn("yes", ["Bathymetry", "Wind Farms"], FOUND_TICKET, None, "", MAP)
     assert result["operations"] == [{"action": "hide", "layers": ["Bathymetry", "Wind Farms"]}]
 
 
@@ -729,7 +745,7 @@ def test_no_drops_the_waiting_change(monkeypatch):
     assert result["kind"] == "cancelled"
     assert result["operations"] == []
     assert result["reply"] == conversation.CANCELLED_REPLY
-    kept = conversation.CONVERSATIONS["k1"]
+    kept = STORE["k1"]
     assert kept["waiting"] is None
     assert kept["changes"] == []
     assert "was dropped" in kept["history"][-1]["text"]
@@ -742,7 +758,7 @@ def test_a_new_request_drops_the_waiting_change_and_is_handled(monkeypatch):
 
     assert result["kind"] == "done"
     assert result["operations"] == [{"action": "hide", "layers": ["Shipping Lanes"]}]
-    kept = conversation.CONVERSATIONS["k1"]
+    kept = STORE["k1"]
     assert kept["waiting"] is None
     assert [change["turn"] for change in kept["changes"]] == [2]
     assert kept["history"][-1]["text"] == conversation.WAITING_DROPPED.replace("{change}", HIDE_ALL_WORDS)
@@ -762,7 +778,7 @@ def test_a_failed_turn_keeps_the_change_waiting(monkeypatch):
     result = run_map_turn(monkeypatch, Fake([{"not": "a step"}, {"not": "a step"}]), "mm", FOUND_TICKET, MAP)
 
     assert result["kind"] == "failed"
-    assert conversation.CONVERSATIONS["k1"]["waiting"]["operations"] == [{"action": "hide", "layers": MAP}]
+    assert STORE["k1"]["waiting"]["operations"] == [{"action": "hide", "layers": MAP}]
 
 
 def test_an_ask_ends_the_turn_with_its_question_and_choices(monkeypatch):
@@ -802,18 +818,34 @@ def test_a_measure_of_two_found_layers_goes_to_the_model_and_the_caller(monkeypa
     result = run_turn(monkeypatch, fake, "how much of the wind farms lies in the cables", FOUND_TICKET)
 
     assert fake.measures == [{"op": "overlap", "a": {"source": "emodnet", "name": "windfarmspoly"},
-                              "b": {"source": "geoserver", "name": CABLES["name"]}, "region": REGION}]
+                              "b": {"source": "geoserver", "name": CABLES["name"]}, "others": [], "region": REGION,
+                              "field": "", "name": "", "order": "", "count": None}]
     assert result["kind"] == "measured"
     assert result["operations"] == []
     assert result["reply"] == "About 56 km² of them."
     measured = result["measures"][0]
     assert measured == {"ok": True, "op": "overlap", "a": "Wind Farms (Polygons)", "b": CABLES["spoken"],
                         "value": 55.62, "unit": "km²", "line": OVERLAP_ANSWER["line"],
-                        "details": ["Princess Elisabeth Zone"], "took_ms": measured["took_ms"]}
+                        "details": ["Princess Elisabeth Zone"], "working": "", "took_ms": measured["took_ms"]}
     assert "Your measure gave: " + OVERLAP_ANSWER["line"] in fake.messages[1]
-    kept = conversation.CONVERSATIONS["k1"]
+    kept = STORE["k1"]
     assert kept["changes"] == []
     assert "Your measure gave: " + OVERLAP_ANSWER["line"] in conversation.history_lines(kept["history"])
+
+
+def test_a_measure_of_found_layers_tells_the_model_it_was_the_online_layer(monkeypatch):
+    fake = Fake([{"action": "measure", "op": "overlap", "a": "E4", "b": "G7"},
+                 {"action": "answer", "operations": [], "layers": [], "reply": "About 56 km²."}])
+    run_turn(monkeypatch, fake, "how much of the wind farms lies in the cables", FOUND_TICKET)
+    assert "measured on the online layer from EMODnet and team GeoServer" in fake.messages[1]
+
+
+def test_a_measure_of_a_map_layer_and_a_found_layer_sends_both(monkeypatch):
+    fake = Fake([{"action": "measure", "op": "overlap", "a": "Bathymetry", "b": "E4"},
+                 {"action": "answer", "operations": [], "layers": [], "reply": "About 56 km²."}])
+    run_turn(monkeypatch, fake, "how much of the bathymetry lies in the wind farms", FOUND_TICKET)
+    assert fake.measures[0]["a"] == {"map_name": "Bathymetry"}
+    assert fake.measures[0]["b"] == {"source": "emodnet", "name": "windfarmspoly"}
 
 
 def test_a_measure_answered_without_a_reply_shows_its_line(monkeypatch):
@@ -864,7 +896,7 @@ def test_a_refused_measure_passes_its_sentence_on(monkeypatch):
 def test_the_measure_time_is_not_counted_as_the_model_time(monkeypatch):
     app_module = load_interface_app()
 
-    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None):
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker=""):
         await asyncio.sleep(0.3)
         measured = conversation.measure_result("count", ["Wind Farms"], 200, {"line": "4.", "value": 4}, 250)
         return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": "4.", "downloads": [],
@@ -878,7 +910,7 @@ def test_the_measure_time_is_not_counted_as_the_model_time(monkeypatch):
 
 
 def test_a_layer_on_the_map_is_measured_by_its_name_without_a_search(monkeypatch):
-    conversation.CONVERSATIONS.clear()
+    STORE.clear()
     fake = Fake([
         {"action": "measure", "op": "against", "a": "wind farms"},
         {"action": "answer", "operations": [], "layers": [], "reply": "Done."},
