@@ -206,7 +206,7 @@ curl.exe -F 'text=download the wind farms' -F 'region=3797132,3137432,3965925,32
 ```
 
 The download answer has a `downloads` list with a line like
-`Downloaded Wind Farms (Polygons) (Human activities, EMODnet) on the helper: 48 shapes, 51 objects.`
+`Wind Farms (Polygons) (Human activities, EMODnet) downloads: 48 shapes, 51 objects. Putting downloaded layers on the map is coming soon.`
 
 The first request after a start is slower because the models still have to load. It's worth
 sending one before a demo.

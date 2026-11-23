@@ -551,10 +551,10 @@ left out, the Belgian coast box), counts it, and throws it away. Only one result
 in `downloads`, and its `line` is the reply shown on the panel:
 
 ```
-Downloaded Wind Farms (North Sea, team GeoServer) on the helper: 14 shapes, 14 objects.
-Downloaded Telecom Cables 2026 (North Sea, team GeoServer) on the helper: 2 layers merged, 103 objects.
-Downloaded Bathymetry Raster (North Sea, team GeoServer) on the helper: picture 1024×936.
-Nothing from Wind Farms (Polygons) lies in this region. (Human activities, EMODnet)
+Wind Farms (North Sea, team GeoServer) downloads: 14 shapes, 14 objects. Putting downloaded layers on the map is coming soon.
+Telecom Cables 2026 (North Sea, team GeoServer) downloads: 2 layers merged, 103 objects. Putting downloaded layers on the map is coming soon.
+Bathymetry Raster (North Sea, team GeoServer) downloads: a picture of 1024×936. Putting downloaded layers on the map is coming soon.
+Nothing from Wind Farms (Polygons) lies in this region.
 ```
 
 The sea or theme and the server are in brackets because several layers share a title (4 seas
@@ -564,7 +564,7 @@ region: Telecom Cables 2026 has 4, of which 2 do here.
 ```json
 "downloads": [{"ok": true, "source": "emodnet", "name": "windfarmspoly", "title": "Wind Farms (Polygons)",
                "kind": "shapes", "features": 48, "objects": 51,
-               "line": "Downloaded Wind Farms (Polygons) (Human activities, EMODnet) on the helper: 48 shapes, 51 objects.",
+               "line": "Wind Farms (Polygons) (Human activities, EMODnet) downloads: 48 shapes, 51 objects. Putting downloaded layers on the map is coming soon.",
                "took_ms": 230}]
 ```
 
@@ -590,3 +590,44 @@ counts and the line. `POST /download` (the full entry, for `layers.py`) is uncha
 | `interface/checks.py` | `parse_step` reads the download step, `valid_download` keeps only found ids, `parse_region` reads the field |
 | `interface/voice-prompt.json` | Teaches the model the download step |
 | `interface/test_voice_download.py`, `interface/test_checks.py` | Offline tests: `python -m pytest interface` |
+
+## Group chat, private chat, Reset layers, Clear chat, and working on a layer's data
+
+**The helper keeps no conversation**, the way a language model API keeps nothing between calls. Each
+sentence carries the conversation's state (the form field `conversation`: history, found ids, undo
+changes, a change waiting for a yes) and the answer gives the new `state`. Whoever owns the
+conversation keeps it:
+
+- **Private chat**: the headset keeps its state (`VoiceClient`). Questions only: search, measure and
+  answer. A step that would do more ends with a fixed reply in `conversation.py`, whatever the model says.
+- **Group chat**: the session host keeps its state and its turns (`VoiceGroupChannel`, a plain component
+  in SessionScene). Before a group sentence the headset fetches the state from the host; after the answer
+  it hands back the new state with the turn, and the host passes the turn to every headset, a late joiner
+  included. If two people speak at once the host keeps the first and the second is sent again, as text,
+  on top of it. The chat lasts as long as the session. The messages are Netcode named messages in 1 KB
+  chunks, as `NetworkDataMessenger` sends a config. **The server exe must be built with this code**; with
+  an older server the headset still answers, but says the turn was not shared.
+
+| Call | What |
+| --- | --- |
+| `POST /voice` + `conversation` (the state), `mode` (`group`/`private`), `speaker` | One sentence; the answer holds the new `state` |
+| `POST /map-reset {"state", "speaker"}` | Writes "Anna reset the map ..." into a group chat's state and drops its undo history; returns `{"response", "state"}` |
+
+Two buttons on the headset, each pressed twice. **Reset layers** (group tab only) switches every layer on
+or off as the session started (starting layers on, the rest off, `VoiceLayerCommands.ResetToSessionStart`)
+for everyone and leaves the chat; where layers sit on the table is not reset (that is the team's stack
+code). **Clear chat** empties the open chat and leaves the map; the group chat is cleared on the host for
+everyone, and each panel shows "Cleared by ... at ..." at the top, in the host's clock.
+
+Speaker names are the names typed in the main menu, or "Headset 2" by join order when none was typed.
+Undo takes back the speaker's own latest change, and says whose it took back when the speaker had none.
+
+**Data operations** (`search/dataprocess.py`), as plan steps that make a layer: `filter`, `select_inside`,
+`select_outside`, `overlay`, `count_in`, `nearest`, `normalize`, `rescale`, `log`, `classify`, `heatmap`,
+`peaks`, `top`; and as measures that only answer: `fields`, `stats`, `pairs`, and `describe` (the layer's written description from its server, its WMS/WMTS `Abstract`; nothing is downloaded, and search results carry `has_description`). Making a layer by voice is
+coming soon: the plan is read and its layers looked up, but nothing is made (`try_plan.py` runs them, and writes the layer into a test zip with `--zip`). A classified, counted or heatmap layer gets one colour per class.
+
+**The prompt** is `interface/voice-instructions.md` (the instructions, plain Markdown) plus
+`interface/voice-prompt.json` (the turn line, the two chat lines, Whisper's words). Both are mounted,
+so `docker restart auggis-interface` applies an edit. `interface/try_phrasings.py` sends about 60
+ways of saying things to the running helper and counts which were understood.
