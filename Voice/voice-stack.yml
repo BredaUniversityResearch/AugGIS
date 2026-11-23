@@ -64,6 +64,8 @@ services:
       LLM_URL: http://llm:11434
       VOICE_PROMPT_PATH: /app/voice-prompt.json
       SEARCH_URL: http://search:8090
+      # The "Cleared by … at 14:40" lines use the helper's clock, which is UTC in a container without this.
+      TZ: Europe/Amsterdam
       # The language model is the BUas AI Assistants API. The 2 keys come from .env beside
       # this file, which is git-ignored; .env.example shows the names.
       BUAS_USER_KEY: ${BUAS_USER_KEY}
@@ -72,6 +74,7 @@ services:
       # Bind-mounted read-only, so editing voice-prompt.json and running
       # `docker restart auggis-interface` applies in about 3 seconds with no rebuild.
       - ./interface/voice-prompt.json:/app/voice-prompt.json:ro
+      - ./interface/voice-instructions.md:/app/voice-instructions.md:ro
     depends_on: [whisper, llm, search]
     restart: unless-stopped
 
