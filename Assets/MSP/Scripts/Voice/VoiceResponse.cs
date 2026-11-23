@@ -18,6 +18,24 @@ public static class VoiceWords
 	public const string SOURCE_EMODNET = "emodnet";
 
 	public const string ON_MAP_NO = "no";
+
+	public const string MODE_GROUP = "group";
+	public const string MODE_PRIVATE = "private";
+
+	public const string MEASURE_PLAN = "plan";
+	public const string MEASURE_DESCRIBE = "describe";
+
+	public const string KIND_MAP_RESET = "map_reset";
+}
+
+/// <summary>
+/// The panel's two chats. Group is shared by every headset in the session and may change the map;
+/// Private is this headset's own and may only ask.
+/// </summary>
+public enum EVoiceChat
+{
+	Group,
+	Private
 }
 
 /// <summary>One change to layers on the map: show, hide or toggle, and the layers it applies to.</summary>
@@ -44,6 +62,8 @@ public class VoiceFoundLayer
 	public float meaning;
 	// "yes", "no" or "unknown": whether the layer's area overlaps the map. Only search results carry it.
 	public string on_map;
+	// Whether the layer's server writes a description of it, which "what is this layer" reads out.
+	public bool has_description;
 }
 
 /// <summary>
@@ -67,16 +87,6 @@ public class VoiceLayersByServer
 		all.AddRange(emodnet);
 		return all;
 	}
-}
-
-/// <summary>
-/// What the interface needs back with the next sentence to continue the same conversation: only its id.
-/// The helper keeps the whole conversation. Each headset holds its own, so each person has their own.
-/// </summary>
-[Serializable]
-public class VoiceConversation
-{
-	public string id = "";
 }
 
 [Serializable]
@@ -114,7 +124,7 @@ public class VoiceDownload
 public class VoiceMeasure
 {
 	public bool ok;
-	// "area", "length", "count", "overlap", "inside" or "distance".
+	// A question such as "overlap", "count" or "stats", or "plan" for a layer made on the helper.
 	public string op;
 	// The titles of the layers measured; b is "" for a question about one layer.
 	public string a;
@@ -123,7 +133,61 @@ public class VoiceMeasure
 	public double? value;
 	public string unit;
 	public string line;
+	// The shape names the answer is about, at most a few.
+	public List<string> details = new List<string>();
+	// How the helper worked the number out, variables first, one per line.
+	public string working;
+	// For a plan, the operation of each step, such as "heatmap" then "peaks".
+	public List<string> plan_ops = new List<string>();
 	public int took_ms;
+
+	public bool IsMadeLayer
+	{
+		get { return op == VoiceWords.MEASURE_PLAN; }
+	}
+}
+
+/// <summary>Who cleared a conversation and when, from <c>POST /clear</c> or a group chat poll.</summary>
+[Serializable]
+public class VoiceCleared
+{
+	// How many times the conversation was cleared: a change means it was cleared since the last look.
+	public int epoch;
+	public string cleared_by;
+	// "HH:mm" on the session host's clock.
+	public string cleared_at;
+}
+
+/// <summary>One turn of the group chat as the session host keeps it, for the panels of every headset.</summary>
+[Serializable]
+public class VoiceLoggedTurn
+{
+	public int turn;
+	public string speaker;
+	public string at;
+	public VoiceResponse response;
+	// Set by VoiceGroupChannel.Put, so the headset that said it knows the host kept it.
+	public string put_id;
+}
+
+/// <summary>The whole group chat as the host sends it: its last clear, the state the helper needs, the turns.</summary>
+[Serializable]
+public class VoiceGroupSnapshot : VoiceCleared
+{
+	// The helper's conversation state as JSON, sent with the next group sentence; "{}" for a new chat.
+	public string state = "{}";
+	public List<VoiceLoggedTurn> turns = new List<VoiceLoggedTurn>();
+}
+
+/// <summary>A headset's new group chat state and the turn that made it, sent to the host.</summary>
+[Serializable]
+public class VoicePut
+{
+	public string put_id;
+	// The turn the state was at when the sentence was sent; the host refuses the put if it has moved on.
+	public int base_turn;
+	public string state;
+	public VoiceLoggedTurn turn;
 }
 
 /// <summary>What <c>GET /health</c> on the interface returns: one word per service, and whether all are up.</summary>
@@ -145,7 +209,9 @@ public class VoiceHealth
 /// <summary>
 /// What <c>POST /voice</c> on the interface returns for one spoken sentence: what was heard, the
 /// changes to apply to the map, the catalogue layers found, the downloads tried, and what to say back.
-/// <see cref="VoiceLayerCommands"/> applies the operations to the session's layers.
+/// <see cref="VoiceLayerCommands"/> applies the operations to the session's layers. The answer also holds
+/// the conversation's new "state", which VoiceClient takes out as text and keeps (private chat) or hands
+/// to the host (group chat); it is not a field here, so it never travels inside a shown turn.
 /// </summary>
 [Serializable]
 public class VoiceResponse
@@ -164,8 +230,13 @@ public class VoiceResponse
 	public List<VoiceSearch> searches = new List<VoiceSearch>();
 	public List<VoiceDownload> downloads = new List<VoiceDownload>();
 	public List<VoiceMeasure> measures = new List<VoiceMeasure>();
-	public VoiceConversation conversation = new VoiceConversation();
 	public string error;
+
+	// The turn number in its conversation, shared by everyone in the group chat; 0 when nothing was heard.
+	public int turn;
+	// "group" or "private", and who said it, such as "Anna" or "Headset 2".
+	public string mode;
+	public string speaker;
 
 	public static VoiceResponse FromJson(string a_json)
 	{
@@ -185,5 +256,11 @@ public class VoiceResponse
 	public bool IsWaitingForYesOrNo
 	{
 		get { return kind == VoiceWords.KIND_CONFIRM; }
+	}
+
+	/// <summary>Not a sentence: someone put the map back as the session started, and "reply" says who and when.</summary>
+	public bool IsMapReset
+	{
+		get { return kind == VoiceWords.KIND_MAP_RESET; }
 	}
 }

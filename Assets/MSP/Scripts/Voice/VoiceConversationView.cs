@@ -6,8 +6,10 @@ using UnityEngine.UI;
 /// <summary>
 /// The voice panel's conversation: every sentence as a scrolling list of bubbles, what you said and
 /// under it the reply with what changed on the map. Replies are text, not buttons, so a finger can
-/// drag the list anywhere without pressing one. What each sentence did in detail is in the details
-/// drawer (VoiceDetailsView).
+/// drag the list anywhere without pressing one. Each chat (group, private) has its own list, and only
+/// the open one is shown. A banner at the top of a list says who cleared it and when, and a notice in
+/// the list says who reset the map. What each
+/// sentence did in detail is in the details drawer (VoiceDetailsView).
 /// </summary>
 public class VoiceConversationView : MonoBehaviour
 {
@@ -41,19 +43,83 @@ public class VoiceConversationView : MonoBehaviour
 	private TMP_Text m_pendingWordsText;
 	private TMP_Text m_pendingReplyText;
 
+	// One list of turns per chat, inside the scrolling content; only the open chat's is switched on.
+	private Transform m_groupTurns;
+	private Transform m_privateTurns;
+	private EVoiceChat m_openChat = EVoiceChat.Group;
+
 	private void Awake()
 	{
 		m_scrollUpButton.OnPress.AddListener(OnScrollUpPressed);
 		m_scrollDownButton.OnPress.AddListener(OnScrollDownPressed);
+		m_groupTurns = AddChatList("GroupTurns");
+		m_privateTurns = AddChatList("PrivateTurns");
+		ShowChat(EVoiceChat.Group);
 	}
 
-	/// <summary>Adds the bubble for a sentence that is being recorded, below the finished turns.</summary>
+	/// <summary>Shows one chat's turns and hides the other's.</summary>
+	public void ShowChat(EVoiceChat a_chat)
+	{
+		m_openChat = a_chat;
+		m_groupTurns.gameObject.SetActive(a_chat == EVoiceChat.Group);
+		m_privateTurns.gameObject.SetActive(a_chat == EVoiceChat.Private);
+		ScrollToBottom();
+	}
+
+	/// <summary>Adds the bubble for a sentence that is being recorded, below the open chat's turns.</summary>
 	public void BeginPendingTurn(string a_words)
 	{
 		DropPendingTurn();
-		m_pendingTurn = AddTurnRow("Turn in progress");
+		m_pendingTurn = AddTurnRow(ListOf(m_openChat), "Turn in progress");
 		m_pendingWordsText = AddTextBubble(m_userBubblePrefab, m_pendingTurn.transform, a_words);
 		ScrollToBottom();
+	}
+
+	/// <summary>A line at the top of a chat's list, such as who cleared it and when.</summary>
+	public void AddBanner(EVoiceChat a_chat, string a_text)
+	{
+		GameObject row = AddNoticeRow(a_chat, "Banner", a_text);
+		row.transform.SetAsFirstSibling();
+		ScrollToBottom();
+	}
+
+	/// <summary>A line below the chat's latest turn, such as who reset the map and when.</summary>
+	public void AddNotice(EVoiceChat a_chat, string a_text)
+	{
+		AddNoticeRow(a_chat, "Notice", a_text);
+		ScrollToBottom();
+	}
+
+	private GameObject AddNoticeRow(EVoiceChat a_chat, string a_name, string a_text)
+	{
+		GameObject row = AddTurnRow(ListOf(a_chat), a_name);
+		AddTextBubble(m_thinkingBubblePrefab, row.transform, $"<size=85%><i>{a_text}</i></size>");
+		return row;
+	}
+
+	private Transform ListOf(EVoiceChat a_chat)
+	{
+		if (a_chat == EVoiceChat.Private)
+		{
+			return m_privateTurns;
+		}
+		return m_groupTurns;
+	}
+
+	// A list the scrolling content lays out like a turn row: its height is what its turns need.
+	private Transform AddChatList(string a_name)
+	{
+		GameObject list = new GameObject(a_name, typeof(RectTransform), typeof(VerticalLayoutGroup));
+		list.transform.SetParent(m_scrollRect.content, false);
+		list.layer = m_scrollRect.content.gameObject.layer;
+		VerticalLayoutGroup layout = list.GetComponent<VerticalLayoutGroup>();
+		VerticalLayoutGroup contentLayout = m_scrollRect.content.GetComponent<VerticalLayoutGroup>();
+		layout.spacing = contentLayout.spacing;
+		layout.childControlWidth = true;
+		layout.childControlHeight = true;
+		layout.childForceExpandWidth = true;
+		layout.childForceExpandHeight = false;
+		return list.transform;
 	}
 
 	public void ShowPendingWords(string a_words)
@@ -97,15 +163,21 @@ public class VoiceConversationView : MonoBehaviour
 	}
 
 	/// <summary>Replaces the sentence in progress with its finished turn and scrolls to it.</summary>
-	public void FinishPendingTurn(VoiceTurn a_turn, int a_turnNumber)
+	public void FinishPendingTurn(VoiceTurn a_turn, int a_turnNumber, EVoiceChat a_chat)
 	{
 		DropPendingTurn();
-		AddTurn(a_turn, a_turnNumber);
+		AddTurn(a_turn, a_turnNumber, a_chat);
 	}
 
-	public void AddTurn(VoiceTurn a_turn, int a_turnNumber)
+	public void AddTurn(VoiceTurn a_turn, int a_turnNumber, EVoiceChat a_chat)
 	{
-		GameObject row = AddTurnRow($"Turn {a_turnNumber}");
+		bool isMapReset = a_turn.response != null && a_turn.response.IsMapReset;
+		if (isMapReset)
+		{
+			AddNotice(a_chat, VoiceText.Plain(a_turn.response.reply));
+			return;
+		}
+		GameObject row = AddTurnRow(ListOf(a_chat), $"Turn {a_turnNumber}");
 		// Nothing heard has no words to show, only the reply saying so.
 		if (!a_turn.NothingHeard)
 		{
@@ -122,25 +194,27 @@ public class VoiceConversationView : MonoBehaviour
 	}
 
 	/// <summary>
-	/// Removes every finished turn. A sentence still being recorded
-	/// stays, because it will be sent as the first sentence of the new conversation.
+	/// Removes every finished turn and banner of one chat. A sentence still being recorded stays,
+	/// because it will be sent as the first sentence after the reset.
 	/// </summary>
-	public void Clear()
+	public void Clear(EVoiceChat a_chat)
 	{
-		foreach (Transform turnRow in m_scrollRect.content)
+		foreach (Transform turnRow in ListOf(a_chat))
 		{
 			bool isPending = turnRow.gameObject == m_pendingTurn;
 			if (!isPending)
 			{
+				// Switched off first, so a banner added in the same frame lays out against an empty list.
+				turnRow.gameObject.SetActive(false);
 				Destroy(turnRow.gameObject);
 			}
 		}
 	}
 
-	private GameObject AddTurnRow(string a_name)
+	private GameObject AddTurnRow(Transform a_list, string a_name)
 	{
 		GameObject row = new GameObject(a_name, typeof(RectTransform), typeof(VerticalLayoutGroup));
-		row.transform.SetParent(m_scrollRect.content, false);
+		row.transform.SetParent(a_list, false);
 		row.layer = m_scrollRect.content.gameObject.layer;
 		VerticalLayoutGroup layout = row.GetComponent<VerticalLayoutGroup>();
 		layout.spacing = 4f;
@@ -200,7 +274,12 @@ public class VoiceConversationView : MonoBehaviour
 		{
 			return "<i>nothing was heard</i>";
 		}
-		return VoiceText.Plain(a_turn.transcript);
+		string words = VoiceText.Plain(a_turn.transcript);
+		if (!a_turn.isOwn)
+		{
+			return $"<size=80%><b>{VoiceText.Plain(a_turn.speaker)}</b></size>\n{words}";
+		}
+		return words;
 	}
 
 	private static string DescribeReply(VoiceTurn a_turn)

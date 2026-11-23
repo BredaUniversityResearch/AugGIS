@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using POV_Unity;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
@@ -11,8 +12,14 @@ using UnityEngine.Networking;
 
 /// <summary>
 /// Sends each finished recording to the interface (<c>http://host:8080/voice</c>) together with the
-/// session's layer names and this headset's conversation, and raises the answer it gets back.
-/// The host is the machine the session was joined from; the inspector value is the fallback.
+/// session's layer names and the chat's conversation state, and raises the answer.
+///
+/// The helper keeps no conversation: every sentence carries the state the last answer gave, and the answer
+/// gives the new one. This headset keeps its private chat's state. The group chat's is kept by the session
+/// host (VoiceGroupChannel): before a group sentence it is fetched from the host, and after the answer the
+/// new state goes back with the turn, which the host then shows on every headset. When two people speak at
+/// once the host keeps the first; the second is sent again as text on top of it.
+/// The interface host is the machine the session was joined from; the inspector value is the fallback.
 /// </summary>
 [RequireComponent(typeof(VoiceRecorder))]
 public class VoiceClient : MonoBehaviour
@@ -24,6 +31,11 @@ public class VoiceClient : MonoBehaviour
 	private int m_interfacePort = 8080;
 
 	private const int HEALTH_TIMEOUT_SECONDS = 5;
+	// How long the session host may take to send the group chat, or to confirm it kept a turn.
+	private const float HOST_TIMEOUT_SECONDS = 8f;
+	private const string EMPTY_STATE = "{}";
+	// The name a player has before typing one in the main menu (LocalPlayerSessionDataSO).
+	private const string UNSET_PLAYER_NAME = "Name";
 
 	// A search takes about 6 seconds alone and about 12 with 8 people asking at once, and a download
 	// of a big layer group adds about 20 more.
@@ -38,22 +50,60 @@ public class VoiceClient : MonoBehaviour
 	// The whole answer of a health check, for the panel's sources; null when the interface did not answer.
 	public event Action<VoiceHealth> HealthReceived;
 
+	// This headset's map reset, written into the group chat as a turn.
+	public event Action<VoiceResponse> MapResetNoted;
+	// A map reset note or a clear that did not go through, with the line for the panel.
+	public event Action<string> RequestFailed;
+
+	/// <summary>Which chat the next recording is sent to.</summary>
+	public EVoiceChat Chat { get; set; } = EVoiceChat.Group;
+
+	/// <summary>The session host's group chat, which the panel also listens to; null outside SessionScene.</summary>
+	public VoiceGroupChannel Group
+	{
+		get { return m_group; }
+	}
+
 	private VoiceRecorder m_recorder;
-	private VoiceConversation m_conversation = new VoiceConversation();
+	private VoiceGroupChannel m_group;
+	private string m_privateState = EMPTY_STATE;
+	// The group chat's state as this headset last had it, used only when the host does not answer.
+	private string m_lastGroupState = EMPTY_STATE;
+
+	// Filled by the channel's events while a coroutine waits for them.
+	private bool m_snapshotArrived;
+	private string m_snapshotState = EMPTY_STATE;
+	private string m_keptPutId;
+	private string m_rejectedPutId;
 
 	private void Awake()
 	{
 		m_recorder = GetComponent<VoiceRecorder>();
+		m_group = FindFirstObjectByType<VoiceGroupChannel>();
 	}
 
 	private void OnEnable()
 	{
 		m_recorder.ClipReady += OnClipReady;
+		if (m_group != null)
+		{
+			m_group.SnapshotReceived += OnSnapshot;
+			m_group.TurnReceived += OnGroupTurn;
+			m_group.PutRejected += OnPutRejected;
+			m_group.Cleared += OnGroupCleared;
+		}
 	}
 
 	private void OnDisable()
 	{
 		m_recorder.ClipReady -= OnClipReady;
+		if (m_group != null)
+		{
+			m_group.SnapshotReceived -= OnSnapshot;
+			m_group.TurnReceived -= OnGroupTurn;
+			m_group.PutRejected -= OnPutRejected;
+			m_group.Cleared -= OnGroupCleared;
+		}
 
 		// Unity stops this object's coroutines when it is switched off, so a request under way never
 		// reaches its end. Without this the recorder would wait for that answer forever.
@@ -62,7 +112,47 @@ public class VoiceClient : MonoBehaviour
 
 	private void OnClipReady(byte[] a_wav)
 	{
-		StartCoroutine(SendSentence(a_wav));
+		StartCoroutine(SendSentence(a_wav, null, Chat, true));
+	}
+
+	/// <summary>
+	/// The name the others see beside this headset's sentences: the name typed in the main menu, or
+	/// "Headset 2" (by join order) when none was typed.
+	/// </summary>
+	public static string SpeakerName()
+	{
+		NetworkManager network = NetworkManager.Singleton;
+		bool inSession = network != null && network.IsConnectedClient;
+		if (!inSession)
+		{
+			return SystemInfo.deviceName;
+		}
+
+		SessionUserManager users = null;
+		if (SessionManager.Instance != null)
+		{
+			users = SessionManager.Instance.SessionUserManager;
+		}
+		if (users == null)
+		{
+			return $"Headset {network.LocalClientId}";
+		}
+		for (int index = 0; index < users.ConnectedPlayerCount; index++)
+		{
+			SessionConnectedPlayerData player = users.GetConnectedPlayerDataAtIndex(index);
+			if (player.clientID != network.LocalClientId)
+			{
+				continue;
+			}
+			string name = player.playerName.ToString().Trim();
+			bool hasName = name.Length > 0 && name != UNSET_PLAYER_NAME;
+			if (hasName)
+			{
+				return name;
+			}
+			return $"Headset {index + 1}";
+		}
+		return $"Headset {network.LocalClientId}";
 	}
 
 	private string InterfaceHost
@@ -120,10 +210,138 @@ public class VoiceClient : MonoBehaviour
 		}
 	}
 
-	/// <summary>Forgets the conversation, so the next sentence starts a new one.</summary>
-	public void StartNewConversation()
+	/// <summary>Forgets the private conversation, so its next sentence starts a new one.</summary>
+	public void ClearPrivateChat()
 	{
-		m_conversation = new VoiceConversation();
+		m_privateState = EMPTY_STATE;
+	}
+
+	/// <summary>Asks the session host to empty the group chat for everyone; it answers through Group.Cleared.</summary>
+	public void ClearGroupChat()
+	{
+		if (m_group == null || !m_group.IsAvailable)
+		{
+			RequestFailed?.Invoke("There is no session host to clear the group chat on.");
+			return;
+		}
+		m_group.Clear(SpeakerName());
+	}
+
+	/// <summary>
+	/// Writes into the group chat that this headset put the map back as the session started, so the others
+	/// see it and the model stops offering to undo older changes. Raises <see cref="MapResetNoted"/>, or
+	/// <see cref="RequestFailed"/>; the map itself has already been reset by then.
+	/// </summary>
+	public void NoteMapReset()
+	{
+		StartCoroutine(SendMapReset(true));
+	}
+
+	private void OnSnapshot(VoiceGroupSnapshot a_snapshot)
+	{
+		m_snapshotState = a_snapshot.state;
+		m_snapshotArrived = true;
+	}
+
+	private void OnGroupTurn(VoiceLoggedTurn a_turn)
+	{
+		m_keptPutId = a_turn.put_id;
+	}
+
+	private void OnPutRejected(string a_putId)
+	{
+		m_rejectedPutId = a_putId;
+	}
+
+	private void OnGroupCleared(VoiceCleared a_cleared)
+	{
+		m_lastGroupState = EMPTY_STATE;
+	}
+
+	// Asks the host for the group chat and waits for it. Afterwards m_snapshotArrived says whether it came.
+	private IEnumerator FetchGroupState()
+	{
+		m_snapshotArrived = false;
+		if (m_group == null || !m_group.IsAvailable)
+		{
+			yield break;
+		}
+		m_group.RequestSnapshot();
+		float giveUpAt = Time.realtimeSinceStartup + HOST_TIMEOUT_SECONDS;
+		while (!m_snapshotArrived && Time.realtimeSinceStartup < giveUpAt)
+		{
+			yield return null;
+		}
+	}
+
+	// Hands the host a turn and waits until it is kept or refused. Afterwards a_outcome[0] is "kept",
+	// "rejected" or "no answer".
+	private IEnumerator PutGroupTurn(int a_baseTurn, string a_state, VoiceLoggedTurn a_turn, string[] a_outcome)
+	{
+		m_keptPutId = null;
+		m_rejectedPutId = null;
+		string putId = m_group.Put(a_baseTurn, a_state, a_turn);
+		float giveUpAt = Time.realtimeSinceStartup + HOST_TIMEOUT_SECONDS;
+		a_outcome[0] = "no answer";
+		while (Time.realtimeSinceStartup < giveUpAt)
+		{
+			if (m_keptPutId == putId)
+			{
+				a_outcome[0] = "kept";
+				yield break;
+			}
+			if (m_rejectedPutId == putId)
+			{
+				a_outcome[0] = "rejected";
+				yield break;
+			}
+			yield return null;
+		}
+	}
+
+	private static VoiceLoggedTurn LoggedTurn(VoiceResponse a_response)
+	{
+		VoiceLoggedTurn turn = new VoiceLoggedTurn();
+		turn.turn = a_response.turn;
+		turn.speaker = a_response.speaker;
+		turn.at = DateTime.Now.ToString("HH:mm");
+		turn.response = a_response;
+		return turn;
+	}
+
+	// The "state" of an answer as compact JSON text, or "{}" when it has none.
+	private static string StateOf(JObject a_answer)
+	{
+		JToken state = a_answer["state"];
+		if (state == null || state.Type != JTokenType.Object)
+		{
+			return EMPTY_STATE;
+		}
+		return state.ToString(Formatting.None);
+	}
+
+	/// <summary>
+	/// The loaded map's region as "minx,miny,maxx,maxy" in EPSG:3035, from the config this headset
+	/// imported, or null before a config is loaded.
+	/// </summary>
+	private static string SessionRegion()
+	{
+		ImportedConfigRoot config = ImportedConfigRoot.Instance;
+		if (config == null || !config.ImportComplete)
+		{
+			return null;
+		}
+
+		Vector2 bottomLeft = config.AreaCornerBL;
+		Vector2 topRight = config.AreaCornerTR;
+		float[] corners = { bottomLeft.x, bottomLeft.y, topRight.x, topRight.y };
+		List<string> numbers = new List<string>();
+		foreach (float corner in corners)
+		{
+			// Whole metres, and a "." never a "," whatever language the headset is set to.
+			numbers.Add(corner.ToString("F0", CultureInfo.InvariantCulture));
+		}
+		return string.Join(",", numbers);
 	}
 
 	// The IP the session was created or joined with, or null when no session is running.
@@ -153,41 +371,47 @@ public class VoiceClient : MonoBehaviour
 		return !isAny && !isLoopback;
 	}
 
-	/// <summary>
-	/// The loaded map's region as "minx,miny,maxx,maxy" in EPSG:3035, from the config this headset
-	/// imported, or null before a config is loaded.
-	/// </summary>
-	private static string SessionRegion()
+	// One sentence: the WAV, or a_text for a sentence sent again after the host kept someone else's first.
+	// a_mayRetry is false on that second try, so two clashes in a row end as a failure, not a loop.
+	private IEnumerator SendSentence(byte[] a_wav, string a_text, EVoiceChat a_chat, bool a_mayRetry)
 	{
-		ImportedConfigRoot config = ImportedConfigRoot.Instance;
-		if (config == null || !config.ImportComplete)
+		bool isGroup = a_chat == EVoiceChat.Group;
+		string state = m_privateState;
+		bool isShared = false;
+		if (isGroup)
 		{
-			return null;
+			yield return FetchGroupState();
+			isShared = m_snapshotArrived;
+			state = m_lastGroupState;
+			if (isShared)
+			{
+				state = m_snapshotState;
+			}
 		}
+		int baseTurn = VoiceGroupChannel.TurnOf(state);
 
-		Vector2 bottomLeft = config.AreaCornerBL;
-		Vector2 topRight = config.AreaCornerTR;
-		float[] corners = { bottomLeft.x, bottomLeft.y, topRight.x, topRight.y };
-		List<string> numbers = new List<string>();
-		foreach (float corner in corners)
-		{
-			// Whole metres, and a "." never a "," whatever language the headset is set to.
-			numbers.Add(corner.ToString("F0", CultureInfo.InvariantCulture));
-		}
-		return string.Join(",", numbers);
-	}
-
-	private IEnumerator SendSentence(byte[] a_wav)
-	{
-		// The layer names travel with the audio: the interface only lets a command name one of these.
+		// The layer names travel with the sentence: the interface only lets a command name one of these.
 		WWWForm form = new WWWForm();
-		form.AddBinaryData("audio", a_wav, "sentence.wav", "audio/wav");
+		if (a_wav != null)
+		{
+			form.AddBinaryData("audio", a_wav, "sentence.wav", "audio/wav");
+		}
+		else
+		{
+			form.AddField("text", a_text);
+		}
 		List<ALayer> layers = VoiceLayerCommands.CommandableLayers();
 		form.AddField("layers", JsonConvert.SerializeObject(VoiceLayerCommands.Names(layers)));
 		// Which of them are on, so an undo puts back the real earlier state.
-		List<string> shownNames = VoiceLayerCommands.ShownNames(layers);
-		form.AddField("shown", JsonConvert.SerializeObject(shownNames));
-		form.AddField("conversation", JsonConvert.SerializeObject(m_conversation));
+		form.AddField("shown", JsonConvert.SerializeObject(VoiceLayerCommands.ShownNames(layers)));
+		form.AddField("conversation", state);
+		string mode = VoiceWords.MODE_PRIVATE;
+		if (isGroup)
+		{
+			mode = VoiceWords.MODE_GROUP;
+		}
+		form.AddField("mode", mode);
+		form.AddField("speaker", SpeakerName());
 		// A spoken download is cut to this region. Without it the interface uses its default region.
 		string region = SessionRegion();
 		if (region != null)
@@ -197,6 +421,8 @@ public class VoiceClient : MonoBehaviour
 
 		string url = $"http://{InterfaceHost}:{m_interfacePort}/voice";
 		float startTime = Time.realtimeSinceStartup;
+		VoiceResponse response;
+		string newState;
 
 		using (UnityWebRequest request = UnityWebRequest.Post(url, form))
 		{
@@ -212,10 +438,11 @@ public class VoiceClient : MonoBehaviour
 				yield break;
 			}
 
-			VoiceResponse response;
 			try
 			{
-				response = VoiceResponse.FromJson(request.downloadHandler.text);
+				string text = request.downloadHandler.text;
+				response = VoiceResponse.FromJson(text);
+				newState = StateOf(JObject.Parse(text));
 			}
 			catch (Exception e)
 			{
@@ -239,11 +466,107 @@ public class VoiceClient : MonoBehaviour
 				Fail($"The interface refused (HTTP {request.responseCode}): {reason}");
 				yield break;
 			}
-
-			m_conversation = response.conversation;
-			m_recorder.NotifySendComplete();
-			ResponseReceived?.Invoke(response);
 		}
+
+		bool heardNothing = string.IsNullOrWhiteSpace(response.transcript);
+		if (!isGroup || heardNothing)
+		{
+			if (!isGroup && !heardNothing)
+			{
+				m_privateState = newState;
+			}
+			Finish(response);
+			yield break;
+		}
+
+		m_lastGroupState = newState;
+		if (!isShared)
+		{
+			response.reply = $"{response.reply}\n(The session host did not answer, so this turn was not shared with the group.)";
+			Finish(response);
+			yield break;
+		}
+
+		string[] outcome = new string[1];
+		yield return PutGroupTurn(baseTurn, newState, LoggedTurn(response), outcome);
+		if (outcome[0] == "rejected" && a_mayRetry)
+		{
+			// Someone else's turn was kept first; the same words go again, on top of it.
+			StartCoroutine(SendSentence(null, response.transcript, a_chat, false));
+			yield break;
+		}
+		if (outcome[0] == "rejected")
+		{
+			Fail("Two people spoke at the same moment twice in a row, so this was not kept. Say it again.");
+			yield break;
+		}
+		if (outcome[0] == "no answer")
+		{
+			response.reply = $"{response.reply}\n(The session host did not confirm it kept this turn.)";
+		}
+		Finish(response);
+	}
+
+	private IEnumerator SendMapReset(bool a_mayRetry)
+	{
+		yield return FetchGroupState();
+		bool isShared = m_snapshotArrived;
+		string state = m_lastGroupState;
+		if (isShared)
+		{
+			state = m_snapshotState;
+		}
+		int baseTurn = VoiceGroupChannel.TurnOf(state);
+
+		JObject body = new JObject();
+		body["state"] = JObject.Parse(state);
+		body["speaker"] = SpeakerName();
+		string url = $"http://{InterfaceHost}:{m_interfacePort}/map-reset";
+		VoiceResponse response;
+		string newState;
+
+		using (UnityWebRequest request = UnityWebRequest.Post(url, body.ToString(Formatting.None), "application/json"))
+		{
+			request.timeout = HEALTH_TIMEOUT_SECONDS;
+			yield return request.SendWebRequest();
+			if (request.result != UnityWebRequest.Result.Success)
+			{
+				RequestFailed?.Invoke($"The map was reset, but the helper did not answer, so the chat does not know ({request.error}).");
+				yield break;
+			}
+			try
+			{
+				JObject answer = JObject.Parse(request.downloadHandler.text);
+				response = VoiceResponse.FromJson(answer["response"].ToString(Formatting.None));
+				newState = StateOf(answer);
+			}
+			catch (Exception)
+			{
+				RequestFailed?.Invoke("The map was reset, but the helper's answer was unreadable, so the chat does not know.");
+				yield break;
+			}
+		}
+
+		m_lastGroupState = newState;
+		if (!isShared)
+		{
+			MapResetNoted?.Invoke(response);
+			yield break;
+		}
+		string[] outcome = new string[1];
+		yield return PutGroupTurn(baseTurn, newState, LoggedTurn(response), outcome);
+		if (outcome[0] == "rejected" && a_mayRetry)
+		{
+			StartCoroutine(SendMapReset(false));
+			yield break;
+		}
+		MapResetNoted?.Invoke(response);
+	}
+
+	private void Finish(VoiceResponse a_response)
+	{
+		m_recorder.NotifySendComplete();
+		ResponseReceived?.Invoke(a_response);
 	}
 
 	// UnityWebRequest reports a timeout, a refused connection and an unknown host all as ConnectionError,

@@ -13,6 +13,8 @@ public class VoiceHistoryEntry
 		Download,
 		MapChange,
 		Pick,
+		Measure,
+		Made,
 		Failed
 	}
 
@@ -28,6 +30,8 @@ public class VoiceHistoryEntry
 	private const string DOWNLOAD_KIND_COLOUR = EMODNET_COLOUR;
 	private const string MAP_KIND_COLOUR = "#58C27D";
 	private const string PICK_KIND_COLOUR = "#B9C0CC";
+	private const string MEASURE_KIND_COLOUR = "#C792EA";
+	private const string MADE_KIND_COLOUR = "#F58231";
 	private const string FAILED_KIND_COLOUR = "#E2574C";
 
 	public EKind kind;
@@ -56,6 +60,11 @@ public class VoiceHistoryEntry
 		}
 
 		VoiceResponse response = a_turn.response;
+		if (response.IsMapReset)
+		{
+			entries.Add(MapReset(response, a_turnNumber));
+			return entries;
+		}
 		foreach (VoiceOperation operation in response.operations)
 		{
 			entries.Add(MapChange(a_turn, operation, a_turnNumber));
@@ -75,6 +84,19 @@ public class VoiceHistoryEntry
 		{
 			entries.Add(Download(download, a_turnNumber));
 		}
+		foreach (VoiceMeasure measure in response.measures)
+		{
+			entries.Add(Measure(a_turn, measure, a_turnNumber));
+		}
+
+		// Another headset's group chat turn says whose it was on every row.
+		if (!a_turn.isOwn)
+		{
+			foreach (VoiceHistoryEntry entry in entries)
+			{
+				entry.subtitle = $"{entry.subtitle}, {VoiceText.Plain(a_turn.speaker)}";
+			}
+		}
 		return entries;
 	}
 
@@ -92,6 +114,10 @@ public class VoiceHistoryEntry
 					return MAP_KIND_COLOUR;
 				case EKind.Pick:
 					return PICK_KIND_COLOUR;
+				case EKind.Measure:
+					return MEASURE_KIND_COLOUR;
+				case EKind.Made:
+					return MADE_KIND_COLOUR;
 				case EKind.Failed:
 					return FAILED_KIND_COLOUR;
 				default:
@@ -114,6 +140,10 @@ public class VoiceHistoryEntry
 					return "Map";
 				case EKind.Pick:
 					return "Pick";
+				case EKind.Measure:
+					return "Measure";
+				case EKind.Made:
+					return "Made";
 				case EKind.Failed:
 					return "Failed";
 				default:
@@ -139,7 +169,8 @@ public class VoiceHistoryEntry
 		StringBuilder sb = new StringBuilder();
 		sb.Append($"<b>{entry.title}</b>\n<size=85%>Turn {a_turnNumber}. ");
 		sb.Append("Each line: closeness to the words (0 to 1), the layer, its sea or theme. ");
-		sb.Append($"<color={PICKED_COLOUR}>picked</color> = named in the reply.</size>\n");
+		sb.Append($"<color={PICKED_COLOUR}>picked</color> = named in the reply. ");
+		sb.Append("Description available = ask \"what is this layer\" to hear it.</size>\n");
 		if (a_search.nothing_close)
 		{
 			sb.Append("\nNothing in the catalogue is close to that.");
@@ -158,6 +189,10 @@ public class VoiceHistoryEntry
 		foreach (VoiceFoundLayer layer in a_layers)
 		{
 			string line = $"{layer.meaning:F2}  {VoiceText.Plain(layer.spoken)}  <size=80%>{VoiceText.Plain(layer.group)}</size>";
+			if (layer.has_description)
+			{
+				line = $"{line}  <size=80%>Description available</size>";
+			}
 			if (a_pickedIds.Contains(layer.id))
 			{
 				line = $"<b>{line}</b>  <color={PICKED_COLOUR}>picked</color>";
@@ -197,7 +232,7 @@ public class VoiceHistoryEntry
 			float seconds = a_download.took_ms / 1000f;
 			sb.Append($"Took: {seconds:F1} s\n");
 		}
-		sb.Append("\n<size=85%>Downloaded on the helper only: it is not on the map.</size>");
+		sb.Append("\n<size=85%>Not on the map: putting downloaded layers on the map is coming soon.</size>");
 		entry.detail = sb.ToString();
 		return entry;
 	}
@@ -222,7 +257,7 @@ public class VoiceHistoryEntry
 		string layers = string.Join(", ", a_operation.layers);
 		entry.title = $"{PastTense(a_operation.action)} {VoiceText.Plain(layers)}";
 		entry.subtitle = $"turn {a_turnNumber}";
-		entry.detail = $"<b>{entry.title}</b>\n\nYou said: {VoiceText.Plain(a_turn.transcript)}\n\nOn the map: {a_turn.applied}";
+		entry.detail = $"<b>{entry.title}</b>\n\nSaid: {VoiceText.Plain(a_turn.transcript)}\n\nOn the map: {a_turn.applied}";
 		return entry;
 	}
 
@@ -241,6 +276,83 @@ public class VoiceHistoryEntry
 		}
 	}
 
+	private static VoiceHistoryEntry Measure(VoiceTurn a_turn, VoiceMeasure a_measure, int a_turnNumber)
+	{
+		VoiceHistoryEntry entry = new VoiceHistoryEntry();
+		entry.kind = EKind.Measure;
+		string layers = VoiceText.Plain(a_measure.a);
+		if (!string.IsNullOrEmpty(a_measure.b))
+		{
+			layers = $"{layers} and {VoiceText.Plain(a_measure.b)}";
+		}
+		entry.title = $"Measured {a_measure.op}: {layers}";
+		if (a_measure.op == VoiceWords.MEASURE_DESCRIBE)
+		{
+			entry.title = $"Description of {layers}";
+		}
+		if (a_measure.IsMadeLayer)
+		{
+			entry.kind = EKind.Made;
+			string steps = string.Join(" then ", a_measure.plan_ops);
+			entry.title = $"Coming soon: {VoiceText.Plain(steps)}";
+		}
+		entry.subtitle = $"turn {a_turnNumber}";
+		if (a_measure.IsMadeLayer)
+		{
+			entry.subtitle = $"turn {a_turnNumber}, understood, not made yet";
+		}
+		if (a_measure.value.HasValue)
+		{
+			entry.subtitle = $"turn {a_turnNumber}, {a_measure.value.Value:0.##} {VoiceText.Plain(a_measure.unit)}";
+		}
+		if (!a_measure.ok)
+		{
+			entry.kind = EKind.Failed;
+			entry.subtitle = $"turn {a_turnNumber}, refused";
+		}
+
+		StringBuilder sb = new StringBuilder();
+		sb.Append($"<b>{entry.title}</b>\n\n");
+		if (a_turn.transcript != null)
+		{
+			sb.Append($"Said: {VoiceText.Plain(a_turn.transcript)}\n\n");
+		}
+		sb.Append($"{VoiceText.Plain(a_measure.line)}\n");
+		if (a_measure.details.Count > 0)
+		{
+			sb.Append($"\nAbout: {VoiceText.Plain(string.Join(", ", a_measure.details))}\n");
+		}
+		if (!string.IsNullOrEmpty(a_measure.working))
+		{
+			sb.Append($"\n<b>Working</b>\n{VoiceText.Plain(a_measure.working)}\n\n");
+		}
+		if (a_measure.took_ms > 0)
+		{
+			float seconds = a_measure.took_ms / 1000f;
+			sb.Append($"Took: {seconds:F1} s\n");
+		}
+		if (a_measure.IsMadeLayer)
+		{
+			sb.Append("\n<size=85%>Making layers is coming soon: this shows what the request was understood as. Nothing was made.</size>");
+		}
+		else
+		{
+			sb.Append("\n<size=85%>A question only: nothing on the map changed.</size>");
+		}
+		entry.detail = sb.ToString();
+		return entry;
+	}
+
+	private static VoiceHistoryEntry MapReset(VoiceResponse a_response, int a_turnNumber)
+	{
+		VoiceHistoryEntry entry = new VoiceHistoryEntry();
+		entry.kind = EKind.MapChange;
+		entry.title = "Reset layers";
+		entry.subtitle = $"turn {a_turnNumber}, {VoiceText.Plain(a_response.speaker)}";
+		entry.detail = $"<b>{entry.title}</b>\n\n{VoiceText.Plain(a_response.reply)}\n\nEvery layer is switched on or off as the session started: the config's starting layers on, the rest off. Where layers sit on the table did not change.\n\n<size=85%>Changes before this can no longer be undone by voice.</size>";
+		return entry;
+	}
+
 	private static VoiceHistoryEntry Pick(VoiceTurn a_turn, int a_turnNumber)
 	{
 		VoiceLayersByServer picks = a_turn.response.picks;
@@ -251,7 +363,7 @@ public class VoiceHistoryEntry
 		entry.subtitle = $"turn {a_turnNumber}, {count} layers, no new search";
 
 		StringBuilder sb = new StringBuilder();
-		sb.Append($"<b>{entry.title}</b>\n\nYou said: {VoiceText.Plain(a_turn.transcript)}\n");
+		sb.Append($"<b>{entry.title}</b>\n\nSaid: {VoiceText.Plain(a_turn.transcript)}\n");
 		// Only the servers it picked from: a heading with (0) under it reads as a search that found nothing.
 		HashSet<string> none = new HashSet<string>();
 		if (picks.geoserver.Count > 0)
@@ -277,7 +389,7 @@ public class VoiceHistoryEntry
 		sb.Append($"<b>{entry.title}</b>\n\n");
 		if (a_turn.transcript != null)
 		{
-			sb.Append($"You said: {VoiceText.Plain(a_turn.transcript)}\n\n");
+			sb.Append($"Said: {VoiceText.Plain(a_turn.transcript)}\n\n");
 		}
 		sb.Append($"{VoiceText.Plain(a_turn.error)}\n\n");
 		sb.Append("<size=85%>Nothing was changed, searched or downloaded. The Sources tab shows which service is down.</size>");

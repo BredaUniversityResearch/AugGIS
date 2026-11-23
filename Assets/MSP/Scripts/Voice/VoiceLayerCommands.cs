@@ -182,6 +182,53 @@ public static class VoiceLayerCommands
 		return found;
 	}
 
+	/// <summary>
+	/// Puts every layer in <paramref name="a_layers"/> back as the session started it: the config's
+	/// starting layers on, the rest off (LayerManager.OnLayerImported). Only layers whose state differs
+	/// are sent. Returns one line for the panel.
+	/// </summary>
+	public static string ResetToSessionStart(List<ALayer> a_layers)
+	{
+		if (LayerManager.Instance == null || !LayerManager.Instance.IsSpawned)
+		{
+			return "no session, the map was not reset";
+		}
+
+		ImportedConfigRoot config = ImportedConfigRoot.Instance;
+		List<ALayer> shown = new List<ALayer>();
+		List<ALayer> hidden = new List<ALayer>();
+		foreach (ALayer layer in a_layers)
+		{
+			bool startsOn = config.m_displayMethodConfig.IsStartingLayer(layer);
+			bool isOn = !IsOff(layer);
+			if (startsOn && !isOn)
+			{
+				Set(layer, VisibleMode());
+				shown.Add(layer);
+			}
+			if (!startsOn && isOn)
+			{
+				Set(layer, LayerVisualizationMode.Off);
+				hidden.Add(layer);
+			}
+		}
+
+		if (shown.Count == 0 && hidden.Count == 0)
+		{
+			return "the map was already as the session started";
+		}
+		List<string> parts = new List<string>();
+		if (shown.Count > 0)
+		{
+			parts.Add($"shown again: {NameList(shown)}");
+		}
+		if (hidden.Count > 0)
+		{
+			parts.Add($"hidden again: {NameList(hidden)}");
+		}
+		return string.Join("\n", parts);
+	}
+
 	private static void SetAll(List<ALayer> a_layers, LayerVisualizationMode a_mode)
 	{
 		foreach (ALayer layer in a_layers)

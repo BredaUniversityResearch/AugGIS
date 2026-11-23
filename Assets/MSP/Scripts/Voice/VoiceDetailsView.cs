@@ -6,21 +6,23 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// The voice panel's details drawer, shown when Details is on. Two tabs. History lists everything
-/// AugGIS did, one row per action, oldest at the top; pressing a row shows its details on the right:
-/// a search's layers from both servers, a download's counts, a change to the map, or what failed.
-/// Sources lists the map servers the catalogue comes from and the voice services, from a health check.
+/// The voice panel's drawer on the right, shown when Details is on. Two tabs. History lists everything
+/// AugGIS did in the open chat, one row per action, oldest at the top; pressing a row shows its details
+/// on the right: a search's layers from both servers, a download's counts, a measure, a made layer, a
+/// change to the map, or what failed. Rows of the other chat are kept but hidden, so switching chats
+/// shows each one's own actions. Sources lists the map servers and the voice services, from a health
+/// check. The Guide is a column of its own on the left (VoiceGuidePanel).
 /// </summary>
 public class VoiceDetailsView : MonoBehaviour
 {
 	[SerializeField]
-	private CustomXRButton m_historyTabButton;
+	private CustomXRToggle m_historyTabButton;
 
 	[SerializeField]
 	private TMP_Text m_historyTabLabel;
 
 	[SerializeField]
-	private CustomXRButton m_sourcesTabButton;
+	private CustomXRToggle m_sourcesTabButton;
 
 	[SerializeField]
 	private TMP_Text m_sourcesTabLabel;
@@ -49,11 +51,14 @@ public class VoiceDetailsView : MonoBehaviour
 	/// <summary>Raised when the Sources tab is opened, so the panel can check the services again.</summary>
 	public event Action SourcesOpened;
 
-	private const string NO_ENTRY = "<b>Nothing yet</b>\n\nEach search, download and change to the map gets a row on the left. Press a row to see it here.";
+	private const string NO_ENTRY = "<b>Nothing yet in this chat</b>\n\nEach search, measure, made layer, download and change to the map gets a row on the left. Press a row to see it here.";
 
 	private List<VoiceHistoryEntry> m_entries = new List<VoiceHistoryEntry>();
 	private List<VoiceHistoryRow> m_rows = new List<VoiceHistoryRow>();
+	// The chat each row belongs to, by the same index.
+	private List<EVoiceChat> m_rowChats = new List<EVoiceChat>();
 	private int m_selectedIndex = -1;
+	private EVoiceChat m_openChat = EVoiceChat.Group;
 
 	// The frame the list was last scrolled by code. ScrollRect reports the move a frame later, and
 	// that move is not a finger dragging.
@@ -61,15 +66,17 @@ public class VoiceDetailsView : MonoBehaviour
 
 	private void Awake()
 	{
-		m_historyTabButton.OnPress.AddListener(OnHistoryTabPressed);
-		m_sourcesTabButton.OnPress.AddListener(OnSourcesTabPressed);
+		m_historyTabButton.OnPressOn.AddListener(OnHistoryTabPressed);
+		m_historyTabButton.OnPressOff.AddListener(OnHistoryTabPressed);
+		m_sourcesTabButton.OnPressOn.AddListener(OnSourcesTabPressed);
+		m_sourcesTabButton.OnPressOff.AddListener(OnSourcesTabPressed);
 		m_historyScroll.onValueChanged.AddListener(OnHistoryScrolled);
 		m_detailText.text = NO_ENTRY;
 		m_sourcesText.text = "Checking...";
 		ShowHistoryTab();
 	}
 
-	public void AddTurn(VoiceTurn a_turn, int a_turnNumber)
+	public void AddTurn(VoiceTurn a_turn, int a_turnNumber, EVoiceChat a_chat)
 	{
 		List<VoiceHistoryEntry> entries = VoiceHistoryEntry.FromTurn(a_turn, a_turnNumber);
 		if (entries.Count == 0)
@@ -84,24 +91,79 @@ public class VoiceDetailsView : MonoBehaviour
 			VoiceHistoryRow row = Instantiate(m_rowPrefab, m_historyScroll.content);
 			row.Setup(index, entry, m_historyScroll.viewport);
 			row.Pressed += Select;
+			row.gameObject.SetActive(a_chat == m_openChat);
 			m_rows.Add(row);
+			m_rowChats.Add(a_chat);
 		}
 
+		if (a_chat != m_openChat)
+		{
+			return;
+		}
 		// The first new entry is the one a search turn is about; a download comes after its search.
 		Select(m_entries.Count - entries.Count);
 		ScrollHistoryToBottom();
 	}
 
-	public void Clear()
+	/// <summary>Shows only the rows of one chat.</summary>
+	public void ShowChat(EVoiceChat a_chat)
 	{
-		foreach (VoiceHistoryRow row in m_rows)
+		m_openChat = a_chat;
+		int lastShown = -1;
+		for (int index = 0; index < m_rows.Count; index++)
 		{
-			Destroy(row.gameObject);
+			bool isShown = m_rowChats[index] == a_chat;
+			m_rows[index].gameObject.SetActive(isShown);
+			if (isShown)
+			{
+				lastShown = index;
+			}
 		}
-		m_rows.Clear();
-		m_entries.Clear();
+		if (lastShown < 0)
+		{
+			Unselect();
+			return;
+		}
+		Select(lastShown);
+		ScrollHistoryToBottom();
+	}
+
+	/// <summary>Removes every row of one chat.</summary>
+	public void Clear(EVoiceChat a_chat)
+	{
+		for (int index = m_rows.Count - 1; index >= 0; index--)
+		{
+			if (m_rowChats[index] != a_chat)
+			{
+				continue;
+			}
+			Destroy(m_rows[index].gameObject);
+			m_rows.RemoveAt(index);
+			m_entries.RemoveAt(index);
+			m_rowChats.RemoveAt(index);
+		}
+		// The rows left have new indexes, so each is told its own again.
+		for (int index = 0; index < m_rows.Count; index++)
+		{
+			m_rows[index].Setup(index, m_entries[index], m_historyScroll.viewport);
+		}
+		Unselect();
+	}
+
+	private void Unselect()
+	{
+		if (m_selectedIndex >= 0 && m_selectedIndex < m_rows.Count)
+		{
+			m_rows[m_selectedIndex].SetSelected(false);
+		}
 		m_selectedIndex = -1;
 		m_detailText.text = NO_ENTRY;
+	}
+
+	/// <summary>Opens the History tab.</summary>
+	public void OpenHistory()
+	{
+		ShowTab(m_historyView);
 	}
 
 	public void Select(int a_index)
@@ -178,29 +240,28 @@ public class VoiceDetailsView : MonoBehaviour
 
 	private void OnHistoryTabPressed()
 	{
-		ShowHistoryTab();
+		ShowTab(m_historyView);
 	}
 
 	private void OnSourcesTabPressed()
 	{
-		ShowSourcesTab();
+		ShowTab(m_sourcesView);
 		SourcesOpened?.Invoke();
 	}
 
 	private void ShowHistoryTab()
 	{
-		m_historyView.SetActive(true);
-		m_sourcesView.SetActive(false);
-		m_historyTabLabel.text = TabLabel("History", true);
-		m_sourcesTabLabel.text = TabLabel("Sources", false);
+		ShowTab(m_historyView);
 	}
 
-	private void ShowSourcesTab()
+	private void ShowTab(GameObject a_view)
 	{
-		m_historyView.SetActive(false);
-		m_sourcesView.SetActive(true);
-		m_historyTabLabel.text = TabLabel("History", false);
-		m_sourcesTabLabel.text = TabLabel("Sources", true);
+		m_historyView.SetActive(a_view == m_historyView);
+		m_sourcesView.SetActive(a_view == m_sourcesView);
+		m_historyTabLabel.text = TabLabel("History", a_view == m_historyView);
+		m_sourcesTabLabel.text = TabLabel("Sources", a_view == m_sourcesView);
+		m_historyTabButton.IsSelected = a_view == m_historyView;
+		m_sourcesTabButton.IsSelected = a_view == m_sourcesView;
 	}
 
 	private static string TabLabel(string a_name, bool a_isOpen)

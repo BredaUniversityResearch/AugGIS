@@ -16,15 +16,37 @@ public class VoiceTurn
 	// Null unless the sentence failed.
 	public string error;
 
+	// Who said it, such as "Headset 2". In the group chat the bubbles of other headsets carry it.
+	public string speaker;
+
+	// False for a group chat turn another headset said, which this panel only shows.
+	public bool isOwn = true;
+
 	public static VoiceTurn Answered(VoiceResponse a_response, string a_applied)
 	{
 		VoiceTurn turn = new VoiceTurn();
 		turn.response = a_response;
 		turn.applied = a_applied;
+		turn.speaker = a_response.speaker;
 		if (!string.IsNullOrWhiteSpace(a_response.transcript))
 		{
 			turn.transcript = a_response.transcript;
 		}
+		return turn;
+	}
+
+	/// <summary>A group chat turn another headset said: shown, never applied again here.</summary>
+	public static VoiceTurn FromOthers(VoiceLoggedTurn a_logged)
+	{
+		string applied = VoiceLayerCommands.NOTHING_APPLIED;
+		if (a_logged.response.operations.Count > 0)
+		{
+			string changes = string.Join("; ", a_logged.response.operations);
+			applied = $"{changes} (by {a_logged.speaker})";
+		}
+		VoiceTurn turn = Answered(a_logged.response, applied);
+		turn.speaker = a_logged.speaker;
+		turn.isOwn = false;
 		return turn;
 	}
 
