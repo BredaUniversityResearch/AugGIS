@@ -1,18 +1,32 @@
+using System;
+using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 
 /// <summary>
 /// The voice panel inside a session. One Record toggle sends a spoken sentence to the interface,
-/// which decides whether it asks to show or hide layers on the map, to search the online
-/// catalogue, or to download a layer found earlier, which is done on the helper and never sent
-/// here. The panel applies the changes and adds the sentence and its answer to the conversation.
-/// The Details toggle widens the panel to the right with a drawer listing what each sentence did
-/// (searches with every layer found, downloads, map changes) and the map servers it reads.
+/// which decides whether it changes the map, searches, measures, makes a layer or downloads one.
+/// Two chats, picked with the Group chat and Private tabs above the conversation. The group chat is shared by every
+/// headset in the session and kept by the session host (VoiceGroupChannel): its changes are applied to
+/// the shared map, and the host passes every turn to every headset. The private chat is this headset's
+/// own and only answers questions. Reset layers (group chat only, pressed twice) switches every layer on
+/// or off as the session started, for everyone, and the group chat says who did it and when. Clear chat
+/// (pressed twice) empties the open chat; the group chat for every headset, which then shows who cleared
+/// it and when at the top.
+/// Guide opens a column of example sentences on the left; Details opens the drawer of actions on the right.
 /// </summary>
 [RequireComponent(typeof(VoiceRecorder))]
 [RequireComponent(typeof(VoiceClient))]
 public class VoiceMenu : MonoBehaviour
 {
+	// A second press of Reset layers or Clear chat within this many seconds does it; the first only asks.
+	private const float CONFIRM_SECONDS = 4f;
+	private const string RESET_WORD = "Reset layers";
+	private const string CLEAR_WORD = "Clear chat";
+	private const string HEALTH_GOOD = "#3FBF6F";
+	private const string HEALTH_BAD = "#E2574C";
+	private const float NEVER = -100f;
+
 	[SerializeField]
 	private CustomXRToggle m_recordToggle;
 
@@ -20,12 +34,42 @@ public class VoiceMenu : MonoBehaviour
 	private TMP_Text m_recordLabel;
 
 	[SerializeField]
-	private CustomXRButton m_newConversationButton;
+	private CustomXRButton m_resetButton;
+
+	[SerializeField]
+	private TMP_Text m_resetLabel;
+
+	[SerializeField]
+	private CustomXRButton m_clearButton;
+
+	[SerializeField]
+	private TMP_Text m_clearLabel;
+
+	[SerializeField]
+	private CustomXRToggle m_guideToggle;
+
+	// The two chats' tabs; one is always selected.
+	[SerializeField]
+	private CustomXRToggle m_groupTab;
+
+	[SerializeField]
+	private CustomXRToggle m_privateTab;
+
+	// One line under the tabs saying what the open chat may do.
+	[SerializeField]
+	private TMP_Text m_chatHintText;
 
 	[SerializeField]
 	private TMP_Text m_healthText;
 
-	// For what is not about one sentence: a recording that was not sent, and the answers of New conversation.
+	// Option 1's look (AugGIS2): the health line as a coloured dot and one word, and Record's own word.
+	[SerializeField]
+	private bool m_isHealthShort;
+
+	[SerializeField]
+	private string m_recordWord = "Record";
+
+	// For what is not about one sentence: a recording that was not sent, and the buttons' answers.
 	[SerializeField]
 	private TMP_Text m_statusText;
 
@@ -38,9 +82,21 @@ public class VoiceMenu : MonoBehaviour
 	[SerializeField]
 	private VoiceDetailsView m_details;
 
-	// How much wider the panel gets when the details drawer opens, in canvas units.
+	// How much wider the panel gets when the drawer opens, in canvas units.
 	[SerializeField]
 	private float m_detailsWidth = 600f;
+
+	[SerializeField]
+	private VoiceGuidePanel m_guidePanel;
+
+	// How much wider the panel gets, on the left, when the guide opens.
+	[SerializeField]
+	private float m_guideWidth = 720f;
+
+	// Kept centred over the conversation when the panel widens: the title and the grab handle.
+	[SerializeField]
+	private RectTransform[] m_centredOnChat;
+	private float[] m_centredStartX;
 
 	private VoiceRecorder m_recorder;
 	private VoiceClient m_client;
@@ -51,7 +107,19 @@ public class VoiceMenu : MonoBehaviour
 
 	private RectTransform m_panelRect;
 	private float m_closedWidth;
-	private int m_turnCount;
+
+	private EVoiceChat m_openChat = EVoiceChat.Group;
+	// The chat the sentence being recorded or sent belongs to.
+	private EVoiceChat m_sentenceChat = EVoiceChat.Group;
+	private int m_privateTurnCount;
+
+	// The group chat turns already shown, so a poll adds only the new ones, and the clear they belong to.
+	private HashSet<int> m_groupTurnsShown = new HashSet<int>();
+	private int m_groupEpoch = -1;
+
+	// When Reset layers and Clear chat were pressed the first time; a second press within CONFIRM_SECONDS does it.
+	private float m_resetAskedAt = NEVER;
+	private float m_clearAskedAt = NEVER;
 
 	private void Awake()
 	{
@@ -60,19 +128,34 @@ public class VoiceMenu : MonoBehaviour
 
 		m_recordToggle.OnPressOn.AddListener(OnRecordToggled);
 		m_recordToggle.OnPressOff.AddListener(OnRecordToggled);
-		m_newConversationButton.OnPress.AddListener(OnNewConversationPressed);
+		m_resetButton.OnPress.AddListener(OnResetPressed);
+		m_clearButton.OnPress.AddListener(OnClearPressed);
+		m_guideToggle.OnPressOn.AddListener(OnGuideToggled);
+		m_guideToggle.OnPressOff.AddListener(OnGuideToggled);
+		m_groupTab.OnPressOn.AddListener(OnGroupTabPressed);
+		m_groupTab.OnPressOff.AddListener(OnGroupTabPressed);
+		m_privateTab.OnPressOn.AddListener(OnPrivateTabPressed);
+		m_privateTab.OnPressOff.AddListener(OnPrivateTabPressed);
 		m_detailsToggle.OnPressOn.AddListener(OnDetailsToggled);
 		m_detailsToggle.OnPressOff.AddListener(OnDetailsToggled);
 		m_details.SourcesOpened += OnSourcesOpened;
 
 		m_panelRect = GetComponent<RectTransform>();
 		m_closedWidth = m_panelRect.sizeDelta.x;
+		m_centredStartX = new float[m_centredOnChat.Length];
+		for (int index = 0; index < m_centredOnChat.Length; index++)
+		{
+			m_centredStartX[index] = m_centredOnChat[index].anchoredPosition.x;
+		}
 	}
 
-	// In Start, not Awake: the drawer has to have run its own Awake before it is switched off.
+	// In Start, not Awake: the drawer and the conversation have to have run their own Awake first.
 	private void Start()
 	{
-		SetDetailsOpen(false);
+		m_guidePanel.SetOpen(false);
+		m_guideToggle.IsSelected = false;
+		SetDrawerOpen(false);
+		ShowChat(EVoiceChat.Group);
 	}
 
 	private void OnEnable()
@@ -84,11 +167,22 @@ public class VoiceMenu : MonoBehaviour
 		m_client.Failed += OnSendFailed;
 		m_client.HealthChecked += OnHealthChecked;
 		m_client.HealthReceived += m_details.ShowHealth;
+		if (m_client.Group != null)
+		{
+			m_client.Group.SnapshotReceived += OnGroupSnapshot;
+			m_client.Group.TurnReceived += OnGroupTurn;
+			m_client.Group.Cleared += OnGroupCleared;
+		}
+		m_client.MapResetNoted += OnMapResetNoted;
+		m_client.RequestFailed += OnRequestFailed;
 
-		m_recordLabel.text = "Record";
+		m_recordLabel.text = m_recordWord;
+		m_resetLabel.text = RESET_WORD;
+		m_clearLabel.text = CLEAR_WORD;
 		m_statusText.text = "";
 		m_healthText.text = "Checking the voice service...";
 		m_client.CheckHealth();
+		RequestGroupChat();
 	}
 
 	private void OnDisable()
@@ -100,6 +194,14 @@ public class VoiceMenu : MonoBehaviour
 		m_client.Failed -= OnSendFailed;
 		m_client.HealthChecked -= OnHealthChecked;
 		m_client.HealthReceived -= m_details.ShowHealth;
+		if (m_client.Group != null)
+		{
+			m_client.Group.SnapshotReceived -= OnGroupSnapshot;
+			m_client.Group.TurnReceived -= OnGroupTurn;
+			m_client.Group.Cleared -= OnGroupCleared;
+		}
+		m_client.MapResetNoted -= OnMapResetNoted;
+		m_client.RequestFailed -= OnRequestFailed;
 
 		// Switching off drops a request under way (see VoiceClient.OnDisable), so its answer never comes.
 		// A recording carries on while the panel is hidden, so its turn stays for when it is sent.
@@ -126,30 +228,198 @@ public class VoiceMenu : MonoBehaviour
 				m_conversationView.ShowPendingReply(thinking);
 				break;
 		}
+
+		bool isAskingToReset = Time.time - m_resetAskedAt < CONFIRM_SECONDS;
+		if (!isAskingToReset && m_resetLabel.text != RESET_WORD)
+		{
+			m_resetLabel.text = RESET_WORD;
+		}
+		bool isAskingToClear = Time.time - m_clearAskedAt < CONFIRM_SECONDS;
+		if (!isAskingToClear && m_clearLabel.text != CLEAR_WORD)
+		{
+			m_clearLabel.text = CLEAR_WORD;
+		}
+	}
+
+	private bool IsBusy
+	{
+		get { return m_recorder.State != VoiceRecorder.EVoiceRecorderState.Idle; }
 	}
 
 	private void OnRecordToggled()
 	{
+		bool isStarting = m_recorder.State == VoiceRecorder.EVoiceRecorderState.Idle;
+		if (isStarting)
+		{
+			m_sentenceChat = m_openChat;
+			m_client.Chat = m_openChat;
+		}
 		m_recorder.Toggle();
 		// A press while a previous recording is still being sent is ignored by the recorder, so put the toggle back.
 		bool isRecording = m_recorder.State == VoiceRecorder.EVoiceRecorderState.Recording;
 		m_recordToggle.IsSelected = isRecording;
 	}
 
-	private void OnNewConversationPressed()
+	private void OnGroupTabPressed()
 	{
-		if (m_recorder.State == VoiceRecorder.EVoiceRecorderState.Sending)
+		SwitchChat(EVoiceChat.Group);
+	}
+
+	private void OnPrivateTabPressed()
+	{
+		SwitchChat(EVoiceChat.Private);
+	}
+
+	// A press on the open tab, which a toggle reads as "off", keeps it open.
+	private void SwitchChat(EVoiceChat a_chat)
+	{
+		if (a_chat == m_openChat)
+		{
+			ShowTabs();
+			return;
+		}
+		if (IsBusy)
+		{
+			// The sentence under way belongs to the chat it was started in.
+			ShowTabs();
+			m_statusText.text = "Finish the sentence first.";
+			return;
+		}
+		ShowChat(a_chat);
+	}
+
+	private void ShowTabs()
+	{
+		bool isGroup = m_openChat == EVoiceChat.Group;
+		m_groupTab.IsSelected = isGroup;
+		m_privateTab.IsSelected = !isGroup;
+	}
+
+	private void ShowChat(EVoiceChat a_chat)
+	{
+		m_openChat = a_chat;
+		m_client.Chat = a_chat;
+		m_resetAskedAt = NEVER;
+		m_clearAskedAt = NEVER;
+		m_statusText.text = "";
+		bool isGroup = a_chat == EVoiceChat.Group;
+		// The private chat changes nothing anyone else sees, so Reset layers stays visible but greyed out there.
+		m_resetButton.isInteractable = isGroup;
+		ShowTabs();
+		if (isGroup)
+		{
+			m_chatHintText.text = "<b>Group chat</b>: everyone at the table sees it, and it can change the map.";
+		}
+		else
+		{
+			m_chatHintText.text = "<b>Private chat</b>: only you see it. It answers questions and changes nothing.";
+		}
+		m_conversationView.ShowChat(a_chat);
+		m_details.ShowChat(a_chat);
+		m_guidePanel.ShowChat(a_chat);
+	}
+
+	private void OnResetPressed()
+	{
+		if (IsBusy)
+		{
+			m_statusText.text = "Wait for the answer first.";
+			return;
+		}
+		bool isConfirming = Time.time - m_resetAskedAt < CONFIRM_SECONDS;
+		if (!isConfirming)
+		{
+			m_resetAskedAt = Time.time;
+			m_clearAskedAt = NEVER;
+			m_resetLabel.text = "Press again";
+			m_statusText.text = "Press Reset layers again to switch every layer on or off as the session started, for everyone. Where layers sit on the table stays.";
+			return;
+		}
+
+		m_resetAskedAt = NEVER;
+		m_resetLabel.text = RESET_WORD;
+		string mapLine = VoiceLayerCommands.ResetToSessionStart(VoiceLayerCommands.CommandableLayers());
+		m_statusText.text = $"Map: {mapLine}";
+		m_client.NoteMapReset();
+	}
+
+	// This headset's map reset, now a turn of the group chat; the host passes it to the others.
+	private void OnMapResetNoted(VoiceResponse a_response)
+	{
+		m_groupTurnsShown.Add(a_response.turn);
+		VoiceTurn turn = VoiceTurn.Answered(a_response, VoiceLayerCommands.NOTHING_APPLIED);
+		m_conversationView.AddTurn(turn, a_response.turn, EVoiceChat.Group);
+		m_details.AddTurn(turn, a_response.turn, EVoiceChat.Group);
+	}
+
+	private void OnClearPressed()
+	{
+		if (IsBusy)
 		{
 			// The answer still on its way belongs to the old conversation and would bring it back.
 			m_statusText.text = "Wait for the answer first.";
 			return;
 		}
+		bool isConfirming = Time.time - m_clearAskedAt < CONFIRM_SECONDS;
+		if (!isConfirming)
+		{
+			m_clearAskedAt = Time.time;
+			m_resetAskedAt = NEVER;
+			m_clearLabel.text = "Press again";
+			if (m_openChat == EVoiceChat.Group)
+			{
+				m_statusText.text = "Press Clear chat again to empty the group chat for everyone. The map stays as it is.";
+			}
+			else
+			{
+				m_statusText.text = "Press Clear chat again to empty your private chat.";
+			}
+			return;
+		}
 
-		m_client.StartNewConversation();
-		m_conversationView.Clear();
-		m_details.Clear();
-		m_turnCount = 0;
-		m_statusText.text = "New conversation.";
+		m_clearAskedAt = NEVER;
+		m_clearLabel.text = CLEAR_WORD;
+		if (m_openChat == EVoiceChat.Group)
+		{
+			m_statusText.text = "Clearing...";
+			m_client.ClearGroupChat();
+			return;
+		}
+
+		m_client.ClearPrivateChat();
+		m_conversationView.Clear(EVoiceChat.Private);
+		m_details.Clear(EVoiceChat.Private);
+		m_privateTurnCount = 0;
+		string at = DateTime.Now.ToString("HH:mm");
+		m_conversationView.AddBanner(EVoiceChat.Private, $"Cleared by you ({VoiceClient.SpeakerName()}) at {at}.");
+		m_statusText.text = "";
+	}
+
+	private void OnGroupCleared(VoiceCleared a_cleared)
+	{
+		ClearGroupChat(a_cleared);
+		m_statusText.text = "";
+	}
+
+	private void OnRequestFailed(string a_message)
+	{
+		m_statusText.text = a_message;
+	}
+
+	private void ClearGroupChat(VoiceCleared a_cleared)
+	{
+		m_groupEpoch = a_cleared.epoch;
+		m_groupTurnsShown.Clear();
+		m_conversationView.Clear(EVoiceChat.Group);
+		m_details.Clear(EVoiceChat.Group);
+		string line = $"Cleared by {VoiceText.Plain(a_cleared.cleared_by)} at {VoiceText.Plain(a_cleared.cleared_at)}.";
+		m_conversationView.AddBanner(EVoiceChat.Group, line);
+	}
+
+	private void OnGuideToggled()
+	{
+		m_guidePanel.SetOpen(m_guideToggle.IsSelected);
+		UpdatePanelWidth();
 	}
 
 	private void OnRecorderStateChanged(VoiceRecorder.EVoiceRecorderState a_state)
@@ -161,7 +431,7 @@ public class VoiceMenu : MonoBehaviour
 		switch (a_state)
 		{
 			case VoiceRecorder.EVoiceRecorderState.Idle:
-				m_recordLabel.text = "Record";
+				m_recordLabel.text = m_recordWord;
 				break;
 			case VoiceRecorder.EVoiceRecorderState.Recording:
 				m_statusText.text = "";
@@ -189,46 +459,147 @@ public class VoiceMenu : MonoBehaviour
 
 	private void OnResponseReceived(VoiceResponse a_response)
 	{
+		bool isGroup = m_sentenceChat == EVoiceChat.Group;
+		if (isGroup)
+		{
+			m_groupTurnsShown.Add(a_response.turn);
+		}
+
 		if (string.IsNullOrWhiteSpace(a_response.transcript))
 		{
-			FinishTurn(VoiceTurn.Answered(a_response, null));
+			FinishTurn(VoiceTurn.Answered(a_response, null), a_response.turn);
 			return;
 		}
 
-		// The change is kept on the helper until a yes, so nothing is applied now. The interface sends no operations then.
+		// The change waits in the chat's state until a yes, so nothing is applied now. The interface sends no operations then.
 		if (a_response.IsWaitingForYesOrNo)
 		{
-			FinishTurn(VoiceTurn.Answered(a_response, "nothing yet, waiting for a yes or no"));
+			FinishTurn(VoiceTurn.Answered(a_response, "nothing yet, waiting for a yes or no"), a_response.turn);
 			return;
 		}
 
-		string applied = VoiceLayerCommands.Apply(a_response, VoiceLayerCommands.CommandableLayers());
-		FinishTurn(VoiceTurn.Answered(a_response, applied));
+		// The helper sends no changes for the private chat; this keeps the panel from applying one if it ever did.
+		string applied = VoiceLayerCommands.NOTHING_APPLIED;
+		if (isGroup)
+		{
+			applied = VoiceLayerCommands.Apply(a_response, VoiceLayerCommands.CommandableLayers());
+		}
+		FinishTurn(VoiceTurn.Answered(a_response, applied), a_response.turn);
 	}
 
 	private void OnSendFailed(string a_message)
 	{
 		// Only a sentence's send can fail, so the error goes in that sentence's turn and stays with it.
-		FinishTurn(VoiceTurn.Failed(m_pendingTranscript, a_message));
+		FinishTurn(VoiceTurn.Failed(m_pendingTranscript, a_message), 0);
 		// A failure is the moment to find out which service is missing.
 		m_client.CheckHealth();
 	}
 
 	private void OnHealthChecked(string a_line)
 	{
+		if (m_isHealthShort)
+		{
+			m_healthText.text = ShortHealth(a_line);
+			return;
+		}
 		m_healthText.text = a_line;
 	}
 
-	private void FinishTurn(VoiceTurn a_turn)
+	// "• ready" in green when every part of the line says ok, otherwise a red dot and the first part that does not.
+	private static string ShortHealth(string a_line)
 	{
-		m_turnCount++;
-		m_conversationView.FinishPendingTurn(a_turn, m_turnCount);
-		m_details.AddTurn(a_turn, m_turnCount);
+		string[] parts = a_line.Split(", ");
+		foreach (string part in parts)
+		{
+			bool isOk = part.EndsWith(" ok");
+			if (!isOk)
+			{
+				return $"<color={HEALTH_BAD}><size=150%>•</size></color> {part}";
+			}
+		}
+		return $"<color={HEALTH_GOOD}><size=150%>•</size></color> ready";
+	}
+
+	// a_turnNumber is the helper's number for the turn, or 0 when it gave none (a failure, nothing heard).
+	private void FinishTurn(VoiceTurn a_turn, int a_turnNumber)
+	{
+		int shownNumber = a_turnNumber;
+		if (m_sentenceChat == EVoiceChat.Private)
+		{
+			m_privateTurnCount++;
+			shownNumber = m_privateTurnCount;
+		}
+		m_conversationView.FinishPendingTurn(a_turn, shownNumber, m_sentenceChat);
+		m_details.AddTurn(a_turn, shownNumber, m_sentenceChat);
+	}
+
+	// Asks the session host for the whole group chat; it comes back as OnGroupSnapshot.
+	private void RequestGroupChat()
+	{
+		bool hasHost = m_client.Group != null && m_client.Group.IsAvailable;
+		if (hasHost)
+		{
+			m_client.Group.RequestSnapshot();
+		}
+	}
+
+	// The whole group chat, asked for when the panel opens or before a sentence: shows the turns not shown yet,
+	// so a headset that joined late sees what was said before it.
+	private void OnGroupSnapshot(VoiceGroupSnapshot a_snapshot)
+	{
+		NoteGroupClear(a_snapshot);
+		foreach (VoiceLoggedTurn logged in a_snapshot.turns)
+		{
+			ShowGroupTurn(logged);
+		}
+	}
+
+	// A turn the host just kept. This headset's own turns are shown when their answer arrives, so only the
+	// others' are shown here.
+	private void OnGroupTurn(VoiceLoggedTurn a_logged)
+	{
+		bool isMine = a_logged.speaker == VoiceClient.SpeakerName();
+		if (isMine)
+		{
+			return;
+		}
+		ShowGroupTurn(a_logged);
+	}
+
+	private void ShowGroupTurn(VoiceLoggedTurn a_logged)
+	{
+		if (m_groupTurnsShown.Contains(a_logged.turn))
+		{
+			return;
+		}
+		m_groupTurnsShown.Add(a_logged.turn);
+		VoiceTurn turn = VoiceTurn.FromOthers(a_logged);
+		m_conversationView.AddTurn(turn, a_logged.turn, EVoiceChat.Group);
+		m_details.AddTurn(turn, a_logged.turn, EVoiceChat.Group);
+	}
+
+	// The first snapshot only learns the epoch. A later, higher one means the group chat was cleared while this
+	// panel was closed.
+	private void NoteGroupClear(VoiceCleared a_cleared)
+	{
+		if (m_groupEpoch < 0)
+		{
+			m_groupEpoch = a_cleared.epoch;
+			return;
+		}
+		if (a_cleared.epoch > m_groupEpoch)
+		{
+			ClearGroupChat(a_cleared);
+		}
 	}
 
 	private void OnDetailsToggled()
 	{
-		SetDetailsOpen(m_detailsToggle.IsSelected);
+		SetDrawerOpen(m_detailsToggle.IsSelected);
+		if (m_detailsToggle.IsSelected)
+		{
+			m_details.OpenHistory();
+		}
 	}
 
 	private void OnSourcesOpened()
@@ -236,20 +607,38 @@ public class VoiceMenu : MonoBehaviour
 		m_client.CheckHealth();
 	}
 
-	// The panel grows to the right only: the pivot moves so the left edge, with the conversation and
-	// Record, stays where it is, and the follow behaviour, which moves the pivot, does not notice.
-	private void SetDetailsOpen(bool a_open)
+	private void SetDrawerOpen(bool a_open)
 	{
 		m_details.gameObject.SetActive(a_open);
 		m_detailsToggle.IsSelected = a_open;
+		UpdatePanelWidth();
+	}
 
-		float width = m_closedWidth;
-		if (a_open)
+	// The guide widens the panel to the left and the drawer to the right. The pivot stays on the middle of the
+	// conversation, so the conversation and Record stay where they are.
+	private void UpdatePanelWidth()
+	{
+		float leftWidth = 0f;
+		if (m_guidePanel.IsOpen)
 		{
-			width = m_closedWidth + m_detailsWidth;
+			leftWidth = m_guideWidth;
 		}
-		float pivotX = m_closedWidth / 2f / width;
+		float rightWidth = 0f;
+		if (m_details.gameObject.activeSelf)
+		{
+			rightWidth = m_detailsWidth;
+		}
+		float width = leftWidth + m_closedWidth + rightWidth;
+		float pivotX = (leftWidth + m_closedWidth / 2f) / width;
 		m_panelRect.pivot = new Vector2(pivotX, m_panelRect.pivot.y);
 		m_panelRect.sizeDelta = new Vector2(width, m_panelRect.sizeDelta.y);
+		// The panel's middle moves by half the difference between the two side columns; these move back.
+		float chatOffset = (leftWidth - rightWidth) / 2f;
+		for (int index = 0; index < m_centredOnChat.Length; index++)
+		{
+			Vector2 position = m_centredOnChat[index].anchoredPosition;
+			position.x = m_centredStartX[index] + chatOffset;
+			m_centredOnChat[index].anchoredPosition = position;
+		}
 	}
 }
