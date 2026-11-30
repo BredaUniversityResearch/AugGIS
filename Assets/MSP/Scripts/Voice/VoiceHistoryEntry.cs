@@ -229,12 +229,21 @@ public class VoiceHistoryEntry
 		}
 		if (a_download.took_ms > 0)
 		{
-			float seconds = a_download.took_ms / 1000f;
-			sb.Append($"Took: {seconds:F1} s\n");
+			sb.Append($"Took: {TookText(a_download.took_ms)}\n");
 		}
-		sb.Append("\n<size=85%>Not on the map: putting downloaded layers on the map is coming soon.</size>");
 		entry.detail = sb.ToString();
 		return entry;
+	}
+
+	// Under a second in milliseconds, so a quick step reads "40 ms" rather than "0.0 s".
+	private static string TookText(int a_milliseconds)
+	{
+		if (a_milliseconds < 1000)
+		{
+			return $"{a_milliseconds} ms";
+		}
+		float seconds = a_milliseconds / 1000f;
+		return $"{seconds:F1} s";
 	}
 
 	private static string DescribeCounts(VoiceDownload a_download)
@@ -294,13 +303,9 @@ public class VoiceHistoryEntry
 		{
 			entry.kind = EKind.Made;
 			string steps = string.Join(" then ", a_measure.plan_ops);
-			entry.title = $"Coming soon: {VoiceText.Plain(steps)}";
+			entry.title = $"Made: {VoiceText.Plain(steps)}";
 		}
 		entry.subtitle = $"turn {a_turnNumber}";
-		if (a_measure.IsMadeLayer)
-		{
-			entry.subtitle = $"turn {a_turnNumber}, understood, not made yet";
-		}
 		if (a_measure.value.HasValue)
 		{
 			entry.subtitle = $"turn {a_turnNumber}, {a_measure.value.Value:0.##} {VoiceText.Plain(a_measure.unit)}";
@@ -328,14 +333,9 @@ public class VoiceHistoryEntry
 		}
 		if (a_measure.took_ms > 0)
 		{
-			float seconds = a_measure.took_ms / 1000f;
-			sb.Append($"Took: {seconds:F1} s\n");
+			sb.Append($"Took: {TookText(a_measure.took_ms)}\n");
 		}
-		if (a_measure.IsMadeLayer)
-		{
-			sb.Append("\n<size=85%>Making layers is coming soon: this shows what the request was understood as. Nothing was made.</size>");
-		}
-		else
+		if (!a_measure.IsMadeLayer)
 		{
 			sb.Append("\n<size=85%>A question only: nothing on the map changed.</size>");
 		}

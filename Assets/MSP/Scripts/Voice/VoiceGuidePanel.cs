@@ -11,8 +11,6 @@ using UnityEngine.UI;
 public class VoiceGuidePanel : MonoBehaviour
 {
 	private const string OFF_COLOUR = "#8A8F98";
-	// The share of the visible height one arrow press scrolls.
-	private const float SCROLL_STEP = 0.8f;
 
 	// One per VoiceGuide section, in the same order: tabs (AugGIS) or, in option 1's look (AugGIS2), list rows with a
 	// marker bar shown on the chosen one. The other array is left empty.
@@ -51,12 +49,6 @@ public class VoiceGuidePanel : MonoBehaviour
 	[SerializeField]
 	private ScrollRect m_guideScroll;
 
-	[SerializeField]
-	private CustomXRButton m_scrollUpButton;
-
-	[SerializeField]
-	private CustomXRButton m_scrollDownButton;
-
 	private EVoiceChat m_openChat = EVoiceChat.Group;
 	private int m_openSection;
 
@@ -73,33 +65,6 @@ public class VoiceGuidePanel : MonoBehaviour
 			int section = index;
 			m_sectionRows[index].OnPress.AddListener(() => ShowSection(section));
 		}
-		m_scrollUpButton.OnPress.AddListener(OnScrollUpPressed);
-		m_scrollDownButton.OnPress.AddListener(OnScrollDownPressed);
-	}
-
-	private void OnScrollUpPressed()
-	{
-		ScrollBy(1f);
-	}
-
-	private void OnScrollDownPressed()
-	{
-		ScrollBy(-1f);
-	}
-
-	// 1 moves towards the top, -1 towards the bottom, most of one screen at a time.
-	private void ScrollBy(float a_direction)
-	{
-		float visibleHeight = m_guideScroll.viewport.rect.height;
-		float hiddenHeight = m_guideScroll.content.rect.height - visibleHeight;
-		if (hiddenHeight <= 0f)
-		{
-			return;
-		}
-		float step = SCROLL_STEP * visibleHeight / hiddenHeight;
-		float position = m_guideScroll.verticalNormalizedPosition + a_direction * step;
-		m_guideScroll.StopMovement();
-		m_guideScroll.verticalNormalizedPosition = Mathf.Clamp01(position);
 	}
 
 	public void ShowChat(EVoiceChat a_chat)

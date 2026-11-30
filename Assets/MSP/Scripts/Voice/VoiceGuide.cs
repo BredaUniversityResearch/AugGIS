@@ -1,17 +1,16 @@
 using System.Text;
 
 /// <summary>
-/// The Guide's text, one section per button, in four groups: Try (a demo to follow), Ask (questions, answered
-/// now), Map (changes to the shared map) and More (limits, and everything that is coming soon, kept on one page).
-/// Every example carries an answer the helper gave on the German Bight demo session (2026-11-22), so the
-/// numbers are real. In the private chat the sections that change the shared map are greyed out.
+/// The Guide's text, one section per button, in three groups: Demo (the two demo scripts, first), Core (what
+/// everyone needs) and Additions (finding, downloading and making layers, measures). The prefab builder makes one button per
+/// section from this list, so rebuild VoiceMenu.prefab after adding or removing a section.
+/// In the private chat the sections that change the shared map are greyed out.
 /// </summary>
 public static class VoiceGuide
 {
-	public const string TRY_GROUP = "Try";
-	public const string ASK_GROUP = "Ask";
-	public const string MAP_GROUP = "Map";
-	public const string MORE_GROUP = "More";
+	public const string DEMO_GROUP = "Demo";
+	public const string CORE_GROUP = "Core";
+	public const string ADDITIONS_GROUP = "Additions";
 
 	private const string HEADING_COLOUR = "#F2A33A";
 	private const string ANSWER_COLOUR = "#9FD3C7";
@@ -72,267 +71,385 @@ public static class VoiceGuide
 
 	private static readonly Section[] SECTIONS =
 	{
-		new Section(TRY_GROUP, "Demo", "Demo: German Bight, every function",
-			"Session german-bight-emodnet: wind farms, Natura 2000, power cables, wrecks, shipping lanes, ports, oil and gas "
-			+ "platforms, ship density and depth, off Denmark, Germany and the Netherlands. Start it with "
-			+ "start-session.ps1 german-bight-emodnet and say these in order in the group chat; each one tries a different function.",
-			false, null, null,
+		// Demo
+
+		new Section(DEMO_GROUP, "Demo 1", "Demo 1: German Bight",
+			"start-session.ps1 german-bight-emodnet. Group chat, any order.", false, null, null,
 			new[]
 			{
-				new Example("what is the Natura 2000 layer",
-					"Describe: a network of protected marine sites under the Birds and Habitats Directives, made by Cogea for EMODnet."),
-				new Example("where does the ports data come from",
-					"Describe, no description: the server gives none, and it offers the fields instead."),
-				new Example("what's in the wind farm data", "Fields: 13, such as name, turbines, power in MW, status and year."),
-				new Example("how many wind farms are planned", "Stats on text: 57 planned, out of 92 with a status."),
-				new Example("what's the average capacity of the wind farms", "Stats on numbers: 699.5 MW, that is 47,566 MW over 68 farms."),
-				new Example("how many wrecks are there", "Count: 1,378 wrecks on the map."),
-				new Example("how big are the wind farms together", "Area: 6,665.27 km², all 92 shapes melted into one."),
-				new Example("how long are the shipping lanes", "Length: 716.6 km on the map."),
-				new Example("how much of the wind farms lies in Natura 2000",
-					"Overlap: 516.74 km², 7.8% of the farm area, in 7 farms including Horns Rev I, II and III."),
-				new Example("which platforms are inside the wind farms", "Inside: 1 of the 14 platforms."),
-				new Example("how far are the ports from the wind farms",
-					"Distance, point to area: 33.6 km, between Eemshaven and Riffgat."),
-				new Example("how far are the ports from the shipping lanes", "Distance, point to line: 42.1 km, from Eemshaven."),
-				new Example("which wind farm overlaps which Natura site",
-					"Pairs: 10; the biggest is Fanø Bugt with Sydlige Nordsø, 232.89 km²."),
-				new Example("how many wrecks are in each wind farm",
-					"Count in each: 104 wrecks in 41 of the 92 farms; most in EN11 (9), EN9 (7) and N-12.6 (5)."),
-				new Example("how big is Butendiek", "One shape: 31.44 km² on the map, 80 turbines, 288 MW."),
-				new Example("the 3 most powerful wind farms", "Top: Doordewind II at 2,300 MW, then N-12.6 and N-12.1 at 2,000 MW."),
-				new Example("compare the wind farms with everything else on the map",
-					"Against: 516.74 km² shared with Natura 2000, 41 wrecks and 15 lanes touched, one platform, the closest port 33.6 km away."),
-				new Example("compare the Natura 2000 layer with the team's Natura layer",
-					"Compare: the team's 1,718 km² lies almost all (1,717 km²) inside EMODnet's 18,462 km²."),
-				new Example("is there anything about sand extraction",
-					"Search: aggregate and sand extraction layers from both servers, with why each fits."),
-				new Example("hide the wrecks and the ship density", "Show and hide, two at once: both hidden."),
-				new Example("undo that", "Undo: both are back."),
-				new Example("only show the wind farms", "Confirm: it lists what it would hide and asks yes or no."),
+				new Example("what is the Natura 2000 layer", "Describe, a table layer: no description. Offers fields or size."),
+				new Example("where does the ports data come from", "Describe, none on the server: offers fields."),
+				new Example("what's in the wind farm data", "Fields: 13."),
+				new Example("how many wind farms are planned", "Stats on text: 71 of 109."),
+				new Example("what's the average capacity of the wind farms", "Stats on numbers: 709.1 MW, over 83 farms."),
+				new Example("how many wrecks are there", "Count: 1,378."),
+				new Example("how big are the wind farms together", "Area: 6,665.25 km²."),
+				new Example("how long are the shipping lanes", "Length: 716.6 km."),
+				new Example("how much of the wind farms lies in Natura 2000", "Overlap: 516.74 km², 7.8%."),
+				new Example("which platforms are inside the wind farms", "Inside: 1 of 14."),
+				new Example("how far are the ports from the wind farms", "Distance, point to area: 33.6 km."),
+				new Example("how far are the ports from the shipping lanes", "Distance, point to line: 42.1 km."),
+				new Example("which wind farm overlaps which Natura site", "Pairs: 10."),
+				new Example("how many wrecks are in each wind farm", "Count in each: 104 in 43 farms."),
+				new Example("how big is Butendiek", "One shape: 31.44 km², 80 turbines, 288 MW."),
+				new Example("the 3 most powerful wind farms", "Top: Doordewind II, 2,300 MW."),
+				new Example("compare the wind farms with everything else on the map", "Against: overlaps, touches, closest port."),
+				new Example("compare the Natura 2000 layer with the team's Natura layer", "Compare: 1,717 of 1,718 km² inside."),
+				new Example("is there anything about sand extraction", "Search: sand extraction layers, both servers."),
+				new Example("hide the wrecks and the ship density", "Hide, two at once."),
+				new Example("undo that", "Undo: both back."),
+				new Example("only show the wind farms", "Confirm: lists what it hides, asks yes or no."),
 			},
 			NO_EXAMPLES,
 			new[]
 			{
-				"Switch on Private and ask \"how many wrecks are there\": the private chat answers too, but \"hide the wind farms\" changes nothing there.",
-				"Open Details after each answer: History shows the full answer and its Working.",
-				"<b>Data problems found so far</b>",
-				"<b>Unnamed shapes</b>: many wrecks have no name in the data, so lists show them as n/a.",
-				"<b>Garbled names</b>: Danish ø comes out as another letter, so Fanø Bugt reads \"Fanm Bugt\" and Nordsøen \"Nordsren\".",
-				"<b>The map's border</b>: a shape cut by the edge of the map is measured only inside it, but keeps its whole data, so a half-cut farm keeps all its megawatts.",
-				"<b>Zones drawn over their lots</b>: a wind farm zone and the lots inside it are separate shapes on top of each other, so a wreck in both counts twice (66 wrecks touch farms, 104 counted per farm).",
-				"<b>\"Biggest\" by area</b>: the data's area field is for the whole zone, so \"biggest\" can name an unnamed 10,079 km² zone; \"most powerful\" sorts by megawatts.",
-				"<b>Groups and pictures</b>: Power Cables is a group of layers and depth and ship density are pictures, so none of them can be measured.",
-				"<b>Missing descriptions</b>: most team GeoServer layers (ports, platforms) have no description on their server.",
+				"Private chat: \"how many wrecks are there\" answers. \"hide the wind farms\" changes nothing.",
+				"Details after each answer: History shows the working.",
 			}),
 
-		new Section(ASK_GROUP, "About a layer", "What a layer is and holds",
-			"Where a layer comes from, what data it has, and that data summed up.", false, null, null,
+		new Section(DEMO_GROUP, "Demo 2", "Demo 2: German Bight",
+			"Fresh session. Group chat, in this order.", false, null, null,
 			new[]
 			{
-				new Example("where does the ports data come from", "The server gives no description for it; it offers the fields instead."),
+				new Example("1. how many wind farms are there, and how many are planned", "109 on the map, 71 planned."),
+				new Example("2. the 3 most powerful wind farms", "Doordewind II, 2,300 MW. N-12.6 and N-12.1, 2,000 MW."),
+				new Example("3. how big is Butendiek", "31.44 km². 80 turbines, 288 MW, in production."),
+				new Example("4. how much of the wind farms lies in Natura 2000", "516.74 km², 7.8%, in 7 farms."),
+				new Example("5. which wind farm overlaps which Natura site", "10 pairs. Biggest: Fanø Bugt, 232.89 km²."),
+				new Example("6. how many wrecks are in each wind farm", "104 wrecks in 43 of 109 farms. Most in EN11, 9."),
+				new Example("7. how far are the ports from the wind farms", "33.6 km, Eemshaven to Riffgat."),
+				new Example("8. compare the wind farms with everything else on the map",
+					"516.74 km² in Natura 2000. 43 wrecks, 15 lanes, 1 platform touched. Closest port 33.6 km."),
+				new Example("9. compare the Natura 2000 layer with the team's Natura layer",
+					"Team's 6 shapes all match. 1,717 of its 1,718 km² shared."),
+				new Example("10. hide the wrecks and the ship density", "Both hidden."),
+				new Example("11. undo that", "Both back."),
+				new Example("12. only show the wind farms", "Lists the 8 layers it would hide. Yes or no."),
+				new Example("13. yes (second headset)", "Refused. Only the asker can answer. Still waiting."),
+				new Example("14. no, cancel", "Cancelled. Nothing changed."),
+				new Example("15. is there a layer about military areas", "EMODnet polygons and points, 3 team GeoServer layers."),
+				new Example("16. tell me about the EMODnet military areas polygons layer", "CETMAR for EMODnet, 2020, updated yearly. 16 countries."),
+				new Example("17. download the military areas polygons from EMODnet", "16 shapes. Hidden, under Other."),
+				new Example("18. show the military areas you downloaded", "On for everyone."),
+				new Example("19. which wind farms touch the military areas", "15 of 109."),
+				new Example("20. make a heatmap of the wrecks", "4,646 squares of 2.5 km. Densest 0.657 per km²."),
+				new Example("21. make a heatmap of the wrecks and mark its 5 peaks", "5 hotspots, as points."),
+				new Example("22. make a 2 km zone around the shipping lanes", "2,844.29 km²."),
+				new Example("23. draw one outline around all the wind farms", "40,357.62 km²."),
+				new Example("24. cut the Natura 2000 areas out of that outline", "27,321.60 km² left."),
+				new Example("25. cut the 2 km shipping lane zone out of what's left", "25,600.54 km², 36 pieces."),
+				new Example("26. show the layer you just made", "On for everyone."),
+				new Example("27. make a layer of the planned wind farms, then leave out the ones in Natura 2000",
+					"Two steps, one layer: 67 of 71 planned farms."),
+				new Example("28. make a layer of each platform with its nearest port", "14 platforms, 14 lines to the port. 8.7 to 122.3 km."),
+				new Example("29. classify the wind farms by power into 5 equal classes", "30 to 2,300 MW. Mostly pale, a few dark giants."),
+				new Example("30. make a new layer that colours the wind farms by power in 5 quantiles, so each class has the same number of wind farms",
+					"Even shades, about 20 farms each."),
+				new Example("31. colour the wind farms by the log of their power", "Log scale, 1.48 to 3.36. Mostly mid to dark."),
+				new Example("32. colour the wind farms by turbines per square kilometre", "0.54 to 6,048. Top class off: split farms."),
+				new Example("33. colour the wind farms by country", "Germany 94, Denmark 11, Netherlands 5."),
+				new Example("34. make a layer of the 5 most powerful wind farms", "Doordewind II, N-12.6, N-12.1, N-10.1, N-11.1."),
+				new Example("35. undo that", "Layer hidden. Stays under Other."),
+				new Example("36. how many wrecks are there (private chat)", "1,378."),
+				new Example("37. hide the wind farms (private chat)", "Refused. Private chat answers questions only."),
+			},
+			NO_EXAMPLES,
+			new[]
+			{
+				"<b>29 to 34</b>: each is a different picture. Share, 0 to 1 and z-score look like 30; rescale looks like 29.",
+				"<b>Power per turbine</b> (one field by another) is not supported yet.",
+			}),
+
+		new Section(DEMO_GROUP, "Area: German Bight", "Area: German Bight",
+			"The layers on the table, and what each is good for testing.", false, null, null,
+			NO_EXAMPLES, NO_EXAMPLES,
+			new[]
+			{
+				"<b>Wind Farms (Polygons)</b> (EMODnet): areas, 116. Status types (Approved, Planned, Production...), power, turbines. Good for: area, top, one shape, filter by status, normalise, rescale, log, classify, overlap, outline, zones.",
+				"<b>Natura 2000</b> (EMODnet): areas, 130. Types SPA, SCI, both. Good for: overlap, which touch, cut out, clip, compare with the team's Natura.",
+				"<b>Worldwide wreck locations</b> (EMODnet): points, 1,378. 4 wreck types. Good for: count, heatmap, peaks, count in each, inside.",
+				"<b>Power Cables</b> (EMODnet): lines, 123. Good for: length, zone around, distance.",
+				"<b>National shipping lanes</b> (team GeoServer): lines, 4. Good for: length, zone around, cut out of an area.",
+				"<b>Oil Gas Platforms DT</b> (team GeoServer): points, 14. Good for: nearest port, inside wind farms, distance.",
+				"<b>Ports Point april2023</b> (team GeoServer): points, only 2. Good for: distance, nearest. Not for an outline: 2 points give a line.",
+				"<b>Mean depth</b> and <b>Vessel Density Cargo</b> (EMODnet): pictures. Show, hide and describe only, no measures.",
+			}),
+
+		// Core
+
+		new Section(CORE_GROUP, "Start here", "Start here",
+			"Record, talk, read the answer.", false, null, null,
+			NO_EXAMPLES, NO_EXAMPLES,
+			new[]
+			{
+				"<b>Record</b>: press, talk, press again to send.",
+				"<b>Thinking</b>: the helper is working. Wait for the answer.",
+				"<b>Group chat</b>: everyone at the table sees it. Can change the map.",
+				"<b>Private chat</b>: only you see it. Questions only, no map changes.",
+				"<b>Details</b>: full answer, working and sources.",
+				"<b>Reset layers</b>: press twice. Every layer back on or off as the session started, for everyone. Group chat only.",
+				"<b>Clear chat</b>: press twice. Empties the open chat; the group chat for everyone. The map stays.",
+			}),
+
+		new Section(CORE_GROUP, "All tools", "All tools",
+			"Everything the helper can do, one line each.", false, null, null,
+			NO_EXAMPLES, NO_EXAMPLES,
+			new[]
+			{
+				"<b>Map changes</b> (group chat)\n"
+					+ "show, hide → one layer or several, for everyone\n"
+					+ "only show → hides the rest. Asks yes or no first\n"
+					+ "everything on, everything off → every layer\n"
+					+ "undo → takes back a change. A made layer is hidden, not deleted\n"
+					+ "yes, no → settles a change it asked about. Only the asker can answer\n"
+					+ "Reset layers button → every layer as the session started",
+				"<b>Questions</b> (both chats)\n"
+					+ "search → layers on EMODnet and the team GeoServer, with why each fits\n"
+					+ "describe → what a layer is and who made it, from its server. Online layers only\n"
+					+ "fields → a layer's fields, with sample values\n"
+					+ "stats → one field summed up: count per value, or lowest, mean, highest, total\n"
+					+ "list → the names of a layer's shapes\n"
+					+ "one shape → size and data of one shape, by name\n"
+					+ "where → where a named shape lies\n"
+					+ "top → the shapes with the highest or lowest value",
+				"<b>Measures</b> (both chats)\n"
+					+ "count → shapes on the map\n"
+					+ "area → km², overlaps once\n"
+					+ "length → km of lines\n"
+					+ "share → part of the map a layer covers\n"
+					+ "overlap → area two layers share\n"
+					+ "inside → which shapes touch the other layer\n"
+					+ "pairs → which shape overlaps which\n"
+					+ "count in each → per shape, how many of another layer\n"
+					+ "distance → closest gap, and between which two\n"
+					+ "against → one layer against every other\n"
+					+ "compare → two versions of one subject",
+				"<b>Download</b> (group chat)\n"
+					+ "download → one found layer onto the map for everyone. Hidden, under Other",
+				"<b>Make layers</b> (group chat, hidden under Other)\n"
+					+ "buffer → zone around shapes\n"
+					+ "dissolve → shapes melted into one\n"
+					+ "simplify → fewer points\n"
+					+ "centroid → a point in each shape\n"
+					+ "hull → one outline around all\n"
+					+ "clip → A cut to B's areas\n"
+					+ "intersect → only where A and B both lie\n"
+					+ "difference → A without B\n"
+					+ "union → A or B, as one shape\n"
+					+ "symmetric difference → where only one lies\n"
+					+ "merge → A and B side by side in one layer\n"
+					+ "combine → one object per feature, data of both\n"
+					+ "filter → shapes whose field passes a test\n"
+					+ "select inside, outside → A's shapes that touch B, or do not, whole\n"
+					+ "overlay → one piece per overlap, data of both\n"
+					+ "count in → each A shape with how many B lie in it\n"
+					+ "nearest → each A shape with its nearest B and how far\n"
+					+ "normalise → per km², share of total, 0 to 1, z-score\n"
+					+ "rescale → a field stretched to a range, or multiplied\n"
+					+ "log → log10 of a field\n"
+					+ "classify → a field in classes, one colour each\n"
+					+ "heatmap → grid coloured by density\n"
+					+ "peaks → densest spots of a heatmap, as points\n"
+					+ "top → the highest shapes, as a layer\n"
+					+ "chains → several steps in one sentence",
+				"<b>Conversation</b>\n"
+					+ "group chat → shared. Can change the map\n"
+					+ "private chat → yours. Questions only\n"
+					+ "follow-ups → \"make it 10 km instead\", \"what's left\"\n"
+					+ "asks back → when a request is unclear\n"
+					+ "Clear chat button → empties the open chat",
+			}),
+
+		new Section(CORE_GROUP, "Show & hide", "Show and hide layers",
+			"Changes the map for everyone.", true, null, null,
+			new[]
+			{
+				new Example("hide the depth", "Depth is off."),
+				new Example("bring the depth back", "Depth is back on."),
+				new Example("only show the wind farms", "Lists every layer it would hide. Asks yes or no."),
+				new Example("turn everything on", "All layers shown."),
+			},
+			new[]
+			{
+				new Example("hide the wrecks and the ship density", "Both hidden."),
+			},
+			NO_NOTES),
+
+		new Section(CORE_GROUP, "Undo & confirm", "Undo, yes, no",
+			"Take back a change. Answer when the helper asks first.", true, null, null,
+			new[]
+			{
+				new Example("undo that", "Last change taken back, for everyone."),
+				new Example("put it back", "Same as undo."),
+				new Example("yes, go ahead", "The change it asked about is made."),
+				new Example("no, cancel", "Nothing changes."),
+			},
+			NO_EXAMPLES, NO_NOTES),
+
+		new Section(CORE_GROUP, "About a layer", "What a layer is and holds",
+			"Where it comes from, its fields, its numbers.", false, null, null,
+			new[]
+			{
 				new Example("what is the wind farm layer",
-					"EMODnet's offshore wind farms for European seas, made by CETMAR and updated every year: name, turbines, status, power and area per farm."),
-				new Example("what's in the wind farm data",
-					"13 fields, such as name, n_turbines, power_mw (30 to 2,300), status and year."),
-				new Example("what's the average capacity of the wind farms",
-					"699.5 MW on average, from 30 to 2,300 MW; that is 47,566 MW over 68 farms."),
-				new Example("how many wind farms are planned", "57 planned, out of 92 with a status."),
+					"EMODnet's offshore wind farms, by CETMAR, updated yearly."),
+				new Example("where does the ports data come from", "No description on the server. Offers the fields instead."),
+				new Example("what's in the wind farm data", "13 fields: name, n_turbines, power_mw, status, year."),
+				new Example("what's the average capacity of the wind farms", "699.5 MW. 47,566 MW over 68 farms."),
+				new Example("how many wind farms are planned", "57 planned, of 92 with a status."),
 			},
 			new[]
 			{
 				new Example("what's in the Natura data, and where does it come from",
-					"Its fields, then: EMODnet, from the European Environment Agency's Natura 2000 sites."),
+					"Its fields, then: EMODnet, from the European Environment Agency."),
 			},
 			NO_NOTES),
 
-		new Section(ASK_GROUP, "Size & count", "How big, how many, how long",
-			"Totals for one layer, for the part on the map.", false, "size",
-			"Area adds up all shapes, counting overlaps once; count counts shapes; length adds up lines.",
+		new Section(CORE_GROUP, "Size & count", "How big, how many, how long",
+			"Totals for one layer, the part on the map.", false, "size",
+			"Area: overlaps counted once. Count: shapes. Length: lines.",
 			new[]
 			{
-				new Example("how many wrecks are there", "1,378 wrecks lie on the map."),
-				new Example("how big are the wind farms together", "6,665 km², counting overlaps once."),
+				new Example("how many wrecks are there", "1,378 wrecks on the map."),
+				new Example("how big are the wind farms together", "6,665 km²."),
 				new Example("how long are the shipping lanes", "716.6 km on the map."),
 			},
 			NO_EXAMPLES, NO_NOTES),
 
-		new Section(ASK_GROUP, "One shape", "One shape by its name",
-			"The size and data of one shape. Part of its name is enough.", false, null, null,
+		new Section(CORE_GROUP, "One shape & top", "One shape, the biggest, the most",
+			"One shape by name; part of the name is enough. Or shapes sorted by a number.", false, null, null,
 			new[]
 			{
-				new Example("how big is Butendiek", "31.4 km² on the map: 80 turbines, 288 MW, in production."),
-				new Example("tell me about Horns Rev II", "Its size on the map and its data: turbines, power, status, year."),
+				new Example("how big is Butendiek", "31.4 km². 80 turbines, 288 MW, in production."),
+				new Example("tell me about Horns Rev II", "Size on the map, turbines, power, status, year."),
+				new Example("the 3 most powerful wind farms", "Doordewind II, 2,300 MW. Then N-12.6 and N-12.1, 2,000 MW."),
+				new Example("which wind farm has the most turbines", "Horns Rev II, 91."),
 			},
 			NO_EXAMPLES, NO_NOTES),
 
-		new Section(ASK_GROUP, "The biggest", "The biggest, the smallest, the most",
-			"Shapes sorted by a number in their data, named with their values.", false, null, null,
-			new[]
-			{
-				new Example("the 3 most powerful wind farms", "Doordewind II at 2,300 MW, then N-12.6 and N-12.1 at 2,000 MW."),
-				new Example("which wind farm has the most turbines", "Horns Rev II, with 91."),
-			},
-			NO_EXAMPLES, NO_NOTES),
+		// Additions
 
-		new Section(ASK_GROUP, "How much overlaps", "How much overlaps",
-			"The area two layers share, and what share of the first that is.", false, "overlap",
-			"Orange is the part where the wind farms and Natura 2000 both lie.",
+		new Section(ADDITIONS_GROUP, "Find & download", "Find and download layers",
+			"EMODnet and the team GeoServer. Search works in both chats; download in the group chat only.", false, null, null,
 			new[]
 			{
-				new Example("how much of the wind farms lies in Natura 2000",
-					"516.7 km², 7.8% of the farm area, in 7 farms such as Horns Rev III and Butendiek; that is 516.7 of 6,665 km²."),
+				new Example("is there anything about shipwrecks", "Worldwide wreck locations, Heritage Ship Wrecks."),
+				new Example("find fishing layers", "Fishing layers from both servers, each with why it fits."),
+				new Example("download the Natura 2000 layer from EMODnet", "46 shapes, 368 objects. Hidden, under Other."),
+				new Example("download the wind farm polygons from EMODnet", "Already on the map. Not added again."),
+				new Example("download the layer about unicorn migration", "Nothing close. Nothing added."),
 			},
 			new[]
 			{
-				new Example("how much of the wind farms lies in Natura 2000, and which farms are they",
-					"516.7 km² in 7 farms: Horns Rev I, II and III, Butendiek, Nordsøen I and 2 more."),
-			},
-			NO_NOTES),
-
-		new Section(ASK_GROUP, "Which touch", "Which ones touch",
-			"Which shapes of one layer touch or overlap the other. A shared border counts.", false, "inside",
-			"Orange farms touch Natura 2000; teal ones do not.",
-			new[]
-			{
-				new Example("which wind farms are in protected areas",
-					"8 of the 92 farms touch Natura 2000, such as Horns Rev I, II and III and Butendiek."),
-				new Example("do any wrecks lie in the wind farms", "Yes: 66 of the 1,378 wrecks."),
-				new Example("which platforms are inside the wind farms", "1 of the 14 platforms."),
-			},
-			NO_EXAMPLES, NO_NOTES),
-
-		new Section(ASK_GROUP, "Who overlaps whom", "Who overlaps whom",
-			"Every couple of shapes that overlap, with the size of their shared piece, biggest first.", false, "pairs",
-			"Each orange piece is one couple: farm 1 with site X, farm 2 with site X, farm 2 with site Y.",
-			new[]
-			{
-				new Example("which wind farm overlaps which Natura site",
-					"10 pairs; the biggest is Fanø Bugt in Sydlige Nordsø (232.9 km²), then Nordsøen I in the same site (109.9 km²)."),
-			},
-			NO_EXAMPLES, NO_NOTES),
-
-		new Section(ASK_GROUP, "Count in each", "How many in each",
-			"For each shape of one layer, how many shapes of another lie in it.", false, "count_in",
-			"Each farm gets the number of wrecks inside it.",
-			new[]
-			{
-				new Example("how many wrecks are in each wind farm",
-					"104 wrecks lie in 41 of the 92 farms; most in EN11 (9), EN9 (7) and N-12.6 (5)."),
-				new Example("how many platforms are in each wind farm", "1 platform, in Gebied 5 Oost."),
-			},
-			NO_EXAMPLES, NO_NOTES),
-
-		new Section(ASK_GROUP, "How far", "How far apart",
-			"The shortest gap between two layers, edge to edge, and which two shapes it is between.", false, "distance",
-			"The one closest gap between any shape of one layer and any shape of the other.",
-			new[]
-			{
-				new Example("how far are the ports from the wind farms", "33.6 km, between Eemshaven and Riffgat."),
-				new Example("how far are the ports from the shipping lanes", "42.1 km, from Eemshaven."),
-				new Example("how far are the wind farms from the shipping lanes", "They touch: EnBW Hohe See lies on a lane, so 0."),
-			},
-			NO_EXAMPLES, NO_NOTES),
-
-		new Section(ASK_GROUP, "Compare", "Compare layers",
-			"One layer against everything else on the map, or two versions of the same subject shape by shape.", false, null, null,
-			new[]
-			{
-				new Example("compare the wind farms with everything else on the map",
-					"516.74 km² shared with Natura 2000, 41 wrecks and 15 lanes touched, one platform, the closest port 33.6 km away."),
-				new Example("compare the Natura 2000 layer with the team's Natura layer",
-					"The team's 1,718 km² lies almost all (1,717 km²) inside EMODnet's 18,462 km²; 9 shapes match."),
-			},
-			NO_EXAMPLES, NO_NOTES),
-
-		new Section(ASK_GROUP, "Find layers", "Find layers online",
-			"Searches EMODnet and the team GeoServer for layers that are not on the table. Results say when a description is available.",
-			false, null, null,
-			new[]
-			{
-				new Example("is there anything about shipwrecks",
-					"Wreck layers on EMODnet: Worldwide wreck locations and Heritage Ship Wrecks."),
-				new Example("find fishing layers", "A short list of fishing layers from both servers, with why each fits."),
+				new Example("find a shipping lane layer and tell me how long the lanes are", "A search, then 716.6 km."),
 			},
 			new[]
 			{
-				new Example("find a shipping lane layer and tell me how long the lanes are",
-					"A search, then: 716.6 km on the map."),
-			},
-			NO_NOTES),
-
-		new Section(MAP_GROUP, "Show & hide", "Show and hide layers",
-			"Changes the map for everyone at the table.", true, null, null,
-			new[]
-			{
-				new Example("hide the depth", "Depth is off."),
-				new Example("bring the depth back", "Depth is back on the map."),
-				new Example("only show the wind farms", "It lists the 8 layers it would hide and asks: say yes or no."),
-				new Example("turn everything on", "Everything's already on the map (or: all layers shown)."),
-			},
-			new[]
-			{
-				new Example("hide the wrecks and the ship density", "Hid the wreck locations and the cargo vessel density layer."),
-			},
-			NO_NOTES),
-
-		new Section(MAP_GROUP, "Undo & confirm", "Undo, confirm, cancel",
-			"Takes back a change, or answers the helper when it asks first.", true, null, null,
-			new[]
-			{
-				new Example("undo that", "The last change is taken back, for everyone."),
-				new Example("put it back", "The same as undo."),
-				new Example("yes, go ahead", "The change it asked about is made."),
-				new Example("no, cancel", "Nothing changes."),
-			},
-			NO_EXAMPLES,
-			new[]
-			{
-				"Reset layers switches every layer on or off as the session started, for everyone.",
-				"Clear chat empties the open chat; the group chat for everyone.",
+				"<b>New layers</b>: hidden, under Other in the layer menu. Turn on there, or say \"show the ... layer\".",
+				"<b>Every headset</b> gets them, late joiners too.",
+				"<b>Pictures</b> (depth, ship density): download, not put on the map yet.",
+				"<b>Host restart</b>: downloaded layers are gone.",
 			}),
 
-		new Section(MORE_GROUP, "Limits", "What to watch out for", "Where an answer can be off, and why.", false, null, null,
-			NO_EXAMPLES, NO_EXAMPLES,
+		new Section(ADDITIONS_GROUP, "Make layers", "Make layers from a plan",
+			"A new layer from layers on the table. Group chat only.", true, "cut",
+			"Orange is what a made layer keeps: in both, A without B, either as one, a zone around.",
 			new[]
 			{
-				"<b>Measures use the online layer.</b> A layer from your own data (Config Tool) cannot be measured. A table layer with an online twin is measured on the twin, which can hold other shapes: on the Belgian coast EMODnet's wind farms are 1,782.8 km², the team GeoServer's 419.7 km².",
-				"<b>Shapes cut at the map's edge.</b> Sizes count only the part on the map, but a shape's data (power, turbines) is for the whole shape. A farm half off the map keeps all its megawatts.",
-				"<b>Zones and their lots overlap.</b> Many farms are a zone plus its lots, drawn on top of each other. A wreck in both is counted twice: 66 wrecks touch a farm, but counting per farm gives 104.",
-				"<b>Zones around shapes (coming soon) add up the same way.</b> Two zones that overlap count what lies in the overlap twice, so a count after a zone comes out too high.",
-				"<b>Name lists stop at 5</b> (8 for overlapping pairs), with \"and 3 more\". Unnamed shapes show as n/a, which is common for wrecks.",
-				"<b>Some names are garbled</b>: Danish ø can come out as another letter (Fanø Bugt as \"Fanm Bugt\").",
-				"<b>Groups and pictures cannot be measured.</b> Power Cables is a group of layers, depth and ship density are pictures: they can be shown, hidden and described, not counted.",
-				"<b>One distance</b> is the closest gap only, edge to edge, and 0 when the layers touch.",
-				"<b>\"Biggest\" can mean area or power.</b> Said as \"biggest\", it may sort by area and name a whole zone first (an unnamed 10,079 km² zone); say \"most powerful\" or \"most turbines\" to sort by that.",
-				"<b>Descriptions</b> exist for nearly all EMODnet layers and for few team GeoServer layers.",
-				"<b>Private chat</b> only answers questions; it never changes the map.",
-				"<b>At most 3 measures per sentence.</b> Big layers (over a thousand wrecks) take a few seconds.",
-			}),
-
-		new Section(MORE_GROUP, "Coming soon", "Coming soon: making new layers",
-			"The helper already understands these and says what it would make, with the numbers; the new layer reaching the table is the part still to come.",
-			true, "cut", "Orange is what the new layer would keep: in both, A without B, either as one, a zone around.",
-			new[]
-			{
-				new Example("draw a 2 km zone around the shipping lanes", "It says what the zone would cover."),
-				new Example("Natura 2000 without the wind farms", "It says how much protected area would be left."),
-				new Example("the wind farms and Natura together as one area", "It says the combined area."),
-				new Example("only the planned wind farms", "It says how many it would keep: 57."),
-				new Example("leave out the wind farms that are in protected areas", "It says how many would be left."),
-				new Example("for each wind farm, the nearest shipping lane", "It says the closest and the furthest."),
-				new Example("normalise the capacity by area", "It says the range of megawatts per km²."),
-				new Example("colour the wind farms by capacity in 5 classes", "It says the class breaks."),
-				new Example("make a heatmap of the wrecks", "It says where the wrecks are densest."),
-				new Example("find the peaks of the wreck density", "It names the densest spots."),
-				new Example("download the Natura 2000 layer", "It downloads it on the helper and says what it holds."),
+				new Example("make a heatmap of the wrecks", "2,992 squares of 2.5 km. Densest 1.3 wrecks per km²."),
+				new Example("find the peaks of the wreck density", "5 densest spots, as a point layer."),
+				new Example("make a 5 km zone around the wind farms", "4,890.76 km²."),
+				new Example("make it 10 km instead", "A second zone, 8,180.31 km²."),
+				new Example("merge the wind farms and the shipping lanes into one layer",
+					"53 shapes, coloured by source. Two layers: areas, lines."),
+				new Example("only the planned wind farms", "11 planned farms as a new layer."),
+				new Example("normalise the power of the wind farms by area", "MW per km², 2.85 to 816.5."),
 			},
 			new[]
 			{
 				new Example("a 500 m zone around the shipping lanes, then the wind farms outside it",
-					"It says how many farms would be left."),
+					"Two steps, one layer: 43 of 45 farms."),
+			},
+			new[]
+			{
+				"<b>Lands</b> hidden, under Other.",
+				"<b>Undo</b> hides a made layer. It cannot be deleted yet.",
+			}),
+
+		new Section(ADDITIONS_GROUP, "Overlap", "How much overlaps",
+			"Area two layers share, and its share of the first.", false, "overlap",
+			"Orange: where wind farms and Natura 2000 both lie.",
+			new[]
+			{
+				new Example("how much of the wind farms lies in Natura 2000", "516.7 km², 7.8% of the farm area, in 7 farms."),
+			},
+			new[]
+			{
+				new Example("how much of the wind farms lies in Natura 2000, and which farms are they",
+					"516.7 km² in 7 farms: Horns Rev I, II, III, Butendiek, Nordsøen I, 2 more."),
 			},
 			NO_NOTES),
+
+		new Section(ADDITIONS_GROUP, "Which touch", "Which touch, who overlaps whom",
+			"Shapes of one layer touching the other. A shared border counts.", false, "inside",
+			"Orange farms touch Natura 2000. Teal ones do not.",
+			new[]
+			{
+				new Example("which wind farms are in protected areas", "8 of 92 farms touch Natura 2000."),
+				new Example("do any wrecks lie in the wind farms", "Yes: 66 of 1,378 wrecks."),
+				new Example("which platforms are inside the wind farms", "1 of 14 platforms."),
+				new Example("which wind farm overlaps which Natura site", "10 pairs. Biggest: Fanø Bugt in Sydlige Nordsø, 232.9 km²."),
+			},
+			NO_EXAMPLES, NO_NOTES),
+
+		new Section(ADDITIONS_GROUP, "Count in each", "How many in each",
+			"Per shape of one layer: how many of another lie in it.", false, "count_in",
+			"Each farm gets its number of wrecks.",
+			new[]
+			{
+				new Example("how many wrecks are in each wind farm", "104 wrecks in 41 of 92 farms. Most in EN11 (9)."),
+				new Example("how many platforms are in each wind farm", "1 platform, in Gebied 5 Oost."),
+			},
+			NO_EXAMPLES, NO_NOTES),
+
+		new Section(ADDITIONS_GROUP, "How far", "How far apart",
+			"Shortest gap, edge to edge, and between which two shapes.", false, "distance",
+			"One closest gap between the two layers.",
+			new[]
+			{
+				new Example("how far are the ports from the wind farms", "33.6 km, Eemshaven to Riffgat."),
+				new Example("how far are the ports from the shipping lanes", "42.1 km, from Eemshaven."),
+				new Example("how far are the wind farms from the shipping lanes", "0: EnBW Hohe See lies on a lane."),
+			},
+			NO_EXAMPLES, NO_NOTES),
+
+		new Section(ADDITIONS_GROUP, "Compare", "Compare layers",
+			"One layer against everything else, or two versions of one subject.", false, null, null,
+			new[]
+			{
+				new Example("compare the wind farms with everything else on the map",
+					"516.74 km² with Natura 2000. 41 wrecks, 15 lanes touched. 1 platform. Closest port 33.6 km."),
+				new Example("compare the Natura 2000 layer with the team's Natura layer",
+					"Team's 1,718 km² almost all inside EMODnet's 18,462 km². 9 shapes match."),
+			},
+			NO_EXAMPLES, NO_NOTES),
+
+		new Section(ADDITIONS_GROUP, "Limits", "Watch out for", "Where an answer can be off.", false, null, null,
+			NO_EXAMPLES, NO_EXAMPLES,
+			new[]
+			{
+				"<b>Table data first.</b> Measures use the host's own layers. Host silent: the online twin, which can differ (Belgian coast wind farms: EMODnet 1,782.8 km², team GeoServer 419.7 km²).",
+				"<b>Map edge.</b> Area and length: the part on the map, plus the whole size of cut shapes. Data (power, turbines): always the whole shape.",
+				"<b>Zones and lots overlap.</b> A wreck in both counts twice: 66 touch a farm, 104 counted per farm.",
+				"<b>Overlapping zones</b> count their overlap twice.",
+				"<b>Name lists</b> stop at 5 (8 for pairs). Unnamed shapes: n/a.",
+				"<b>Garbled names</b>: ø can come out wrong (\"Fanm Bugt\").",
+				"<b>Groups and pictures</b> (Power Cables, depth, ship density): show, hide, describe. No measures.",
+				"<b>One distance</b>: closest gap only. 0 when touching.",
+				"<b>\"Biggest\"</b> may sort by area. Say \"most powerful\" or \"most turbines\".",
+				"<b>Descriptions</b>: nearly all EMODnet layers, few team GeoServer layers.",
+				"<b>Max 3 measures</b> per sentence. Big layers take a few seconds.",
+				"<b>Long chats</b>: after about 25 turns the oldest are dropped. Ask again.",
+			}),
 	};
 
 	public static int SectionCount

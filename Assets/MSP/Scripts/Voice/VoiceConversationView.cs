@@ -13,17 +13,8 @@ using UnityEngine.UI;
 /// </summary>
 public class VoiceConversationView : MonoBehaviour
 {
-	// How far one press of the arrow buttons moves the list, as a share of what is visible.
-	private const float SCROLL_STEP = 0.8f;
-
 	[SerializeField]
 	private ScrollRect m_scrollRect;
-
-	[SerializeField]
-	private CustomXRButton m_scrollUpButton;
-
-	[SerializeField]
-	private CustomXRButton m_scrollDownButton;
 
 	[SerializeField]
 	private GameObject m_userBubblePrefab;
@@ -50,8 +41,6 @@ public class VoiceConversationView : MonoBehaviour
 
 	private void Awake()
 	{
-		m_scrollUpButton.OnPress.AddListener(OnScrollUpPressed);
-		m_scrollDownButton.OnPress.AddListener(OnScrollDownPressed);
 		m_groupTurns = AddChatList("GroupTurns");
 		m_privateTurns = AddChatList("PrivateTurns");
 		ShowChat(EVoiceChat.Group);
@@ -240,32 +229,6 @@ public class VoiceConversationView : MonoBehaviour
 		LayoutRebuilder.ForceRebuildLayoutImmediate(m_scrollRect.content);
 		m_scrollRect.StopMovement();
 		m_scrollRect.verticalNormalizedPosition = 0f;
-	}
-
-	private void OnScrollUpPressed()
-	{
-		ScrollBy(1f);
-	}
-
-	private void OnScrollDownPressed()
-	{
-		ScrollBy(-1f);
-	}
-
-	// 1 moves towards the first turn, -1 towards the newest.
-	private void ScrollBy(float a_direction)
-	{
-		float visibleHeight = m_scrollRect.viewport.rect.height;
-		float hiddenHeight = m_scrollRect.content.rect.height - visibleHeight;
-		if (hiddenHeight <= 0f)
-		{
-			return;
-		}
-
-		float step = SCROLL_STEP * visibleHeight / hiddenHeight;
-		float position = m_scrollRect.verticalNormalizedPosition + a_direction * step;
-		m_scrollRect.StopMovement();
-		m_scrollRect.verticalNormalizedPosition = Mathf.Clamp01(position);
 	}
 
 	private static string DescribeWords(VoiceTurn a_turn)

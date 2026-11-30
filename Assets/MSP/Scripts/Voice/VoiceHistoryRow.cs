@@ -22,8 +22,12 @@ public class VoiceHistoryRow : MonoBehaviour, IXRHoverFilter, IXRSelectFilter
 	[SerializeField]
 	private XRSimpleInteractable m_interactable;
 
+	// The title on one line, cut short with "…"; the whole title is in the details beside the list.
 	[SerializeField]
 	private TMP_Text m_text;
+
+	[SerializeField]
+	private TMP_Text m_subtitleText;
 
 	[SerializeField]
 	private Image m_selectedMarker;
@@ -58,7 +62,8 @@ public class VoiceHistoryRow : MonoBehaviour, IXRHoverFilter, IXRSelectFilter
 	{
 		m_index = a_index;
 		m_viewport = a_viewport;
-		m_text.text = $"<b>{a_entry.title}</b>\n<size=80%><color={a_entry.KindColour}>{a_entry.KindWord}</color>, {a_entry.subtitle}</size>";
+		m_text.text = $"<b>{a_entry.title}</b>";
+		m_subtitleText.text = $"<color={a_entry.KindColour}>{a_entry.KindWord}</color>, {a_entry.subtitle}";
 		SetSelected(false);
 	}
 

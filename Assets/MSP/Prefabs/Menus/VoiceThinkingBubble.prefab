@@ -10,6 +10,7 @@ GameObject:
   m_Component:
   - component: {fileID: 3061080854127209255}
   - component: {fileID: 112966144362033267}
+  - component: {fileID: 8850422820264418723}
   m_Layer: 5
   m_Name: VoiceThinkingBubble
   m_TagString: Untagged
@@ -63,6 +64,28 @@ MonoBehaviour:
   m_ChildScaleWidth: 0
   m_ChildScaleHeight: 0
   m_ReverseArrangement: 0
+--- !u!114 &8850422820264418723
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 3180904645781482617}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 306cc8c2b49d7114eaa3623786fc2126, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.LayoutElement
+  m_IgnoreLayout: 0
+  m_MinWidth: -1
+  m_MinHeight: -1
+  m_PreferredWidth: -1
+  m_PreferredHeight: -1
+  m_FlexibleWidth: -1
+  m_FlexibleHeight: -1
+  m_LayoutPriority: 1
+  m_MaxWidth: 100000
+  m_MaxHeight: 100000
 --- !u!1 &7635503821491787023
 GameObject:
   m_ObjectHideFlags: 0
@@ -75,6 +98,7 @@ GameObject:
   - component: {fileID: 7977608413324908513}
   - component: {fileID: 3539616046573571546}
   - component: {fileID: 3956186764174947012}
+  - component: {fileID: 7011941219503866980}
   m_Layer: 5
   m_Name: Bubble
   m_TagString: Untagged
@@ -123,7 +147,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.Image
   m_Material: {fileID: 0}
-  m_Color: {r: 0, g: 0, b: 0, a: 0.35}
+  m_Color: {r: 1, g: 1, b: 1, a: 0.07}
   m_RaycastTarget: 1
   m_RaycastPadding: {x: 0, y: 0, z: 0, w: 0}
   m_Maskable: 1
@@ -139,7 +163,7 @@ MonoBehaviour:
   m_FillClockwise: 1
   m_FillOrigin: 0
   m_UseSpriteMesh: 0
-  m_PixelsPerUnitMultiplier: 5
+  m_PixelsPerUnitMultiplier: 2
 --- !u!114 &3956186764174947012
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -153,10 +177,10 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.VerticalLayoutGroup
   m_Padding:
-    m_Left: 12
-    m_Right: 12
-    m_Top: 8
-    m_Bottom: 8
+    m_Left: 10
+    m_Right: 10
+    m_Top: 5
+    m_Bottom: 5
   m_ChildAlignment: 0
   m_Spacing: 0
   m_ChildForceExpandWidth: 0
@@ -166,6 +190,28 @@ MonoBehaviour:
   m_ChildScaleWidth: 0
   m_ChildScaleHeight: 0
   m_ReverseArrangement: 0
+--- !u!114 &7011941219503866980
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7635503821491787023}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 306cc8c2b49d7114eaa3623786fc2126, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: UnityEngine.UI::UnityEngine.UI.LayoutElement
+  m_IgnoreLayout: 0
+  m_MinWidth: -1
+  m_MinHeight: -1
+  m_PreferredWidth: -1
+  m_PreferredHeight: -1
+  m_FlexibleWidth: -1
+  m_FlexibleHeight: -1
+  m_LayoutPriority: 1
+  m_MaxWidth: 100000
+  m_MaxHeight: 100000
 --- !u!1001 &33075555669179841
 PrefabInstance:
   m_ObjectHideFlags: 0
@@ -179,24 +225,16 @@ PrefabInstance:
       value: 
       objectReference: {fileID: 0}
     - target: {fileID: 2224193055916110173, guid: b1693c231460d2046b3f884ab0c17534, type: 3}
-      propertyPath: m_fontSize
-      value: 15
-      objectReference: {fileID: 0}
-    - target: {fileID: 2224193055916110173, guid: b1693c231460d2046b3f884ab0c17534, type: 3}
       propertyPath: m_fontColor.b
-      value: 0.9
+      value: 0.95
       objectReference: {fileID: 0}
     - target: {fileID: 2224193055916110173, guid: b1693c231460d2046b3f884ab0c17534, type: 3}
       propertyPath: m_fontColor.g
-      value: 0.9
+      value: 0.94
       objectReference: {fileID: 0}
     - target: {fileID: 2224193055916110173, guid: b1693c231460d2046b3f884ab0c17534, type: 3}
       propertyPath: m_fontColor.r
-      value: 0.9
-      objectReference: {fileID: 0}
-    - target: {fileID: 2224193055916110173, guid: b1693c231460d2046b3f884ab0c17534, type: 3}
-      propertyPath: m_fontSizeBase
-      value: 15
+      value: 0.93
       objectReference: {fileID: 0}
     - target: {fileID: 2224193055916110173, guid: b1693c231460d2046b3f884ab0c17534, type: 3}
       propertyPath: m_RaycastTarget

@@ -21,6 +21,7 @@ public class VoiceMenu : MonoBehaviour
 {
 	// A second press of Reset layers or Clear chat within this many seconds does it; the first only asks.
 	private const float CONFIRM_SECONDS = 4f;
+	private const float NOTICE_SECONDS = 4f;
 	private const string RESET_WORD = "Reset layers";
 	private const string CLEAR_WORD = "Clear chat";
 	private const string HEALTH_GOOD = "#3FBF6F";
@@ -55,10 +56,7 @@ public class VoiceMenu : MonoBehaviour
 	[SerializeField]
 	private CustomXRToggle m_privateTab;
 
-	// One line under the tabs saying what the open chat may do.
-	[SerializeField]
-	private TMP_Text m_chatHintText;
-
+	// The strip under the conversation: the services on the left, the state in the middle, the timer on the right.
 	[SerializeField]
 	private TMP_Text m_healthText;
 
@@ -69,9 +67,13 @@ public class VoiceMenu : MonoBehaviour
 	[SerializeField]
 	private string m_recordWord = "Record";
 
-	// For what is not about one sentence: a recording that was not sent, and the buttons' answers.
+	// While a sentence is under way, what is happening to it; otherwise the last notice, such as a button's answer.
 	[SerializeField]
 	private TMP_Text m_statusText;
+
+	// Counts up while a sentence is recorded and sent, then says how long the answer took.
+	[SerializeField]
+	private TMP_Text m_timerText;
 
 	[SerializeField]
 	private VoiceConversationView m_conversationView;
@@ -120,6 +122,10 @@ public class VoiceMenu : MonoBehaviour
 	// When Reset layers and Clear chat were pressed the first time; a second press within CONFIRM_SECONDS does it.
 	private float m_resetAskedAt = NEVER;
 	private float m_clearAskedAt = NEVER;
+
+	// The last notice for the status strip and when it came. While busy it shows for NOTICE_SECONDS, then the state returns.
+	private string m_notice = "";
+	private float m_noticeAt = NEVER;
 
 	private void Awake()
 	{
@@ -179,7 +185,8 @@ public class VoiceMenu : MonoBehaviour
 		m_recordLabel.text = m_recordWord;
 		m_resetLabel.text = RESET_WORD;
 		m_clearLabel.text = CLEAR_WORD;
-		m_statusText.text = "";
+		ShowNotice("");
+		m_timerText.text = "";
 		m_healthText.text = "Checking the voice service...";
 		m_client.CheckHealth();
 		RequestGroupChat();
@@ -214,20 +221,23 @@ public class VoiceMenu : MonoBehaviour
 
 	private void Update()
 	{
+		string state = "";
 		switch (m_recorder.State)
 		{
 			case VoiceRecorder.EVoiceRecorderState.Recording:
-				string recording = $"Recording {m_recorder.ElapsedSeconds:F0}s";
-				m_recordLabel.text = $"{recording}, press to send";
-				m_conversationView.ShowPendingWords(recording);
+				float recorded = m_recorder.ElapsedSeconds;
+				m_conversationView.ShowPendingWords($"Recording {recorded:F0}s");
+				state = "Recording...";
+				m_timerText.text = $"{recorded:F0} s";
 				break;
 			case VoiceRecorder.EVoiceRecorderState.Sending:
 				float waited = Time.time - m_sendStartTime;
-				string thinking = $"Thinking {waited:F0}s";
-				m_recordLabel.text = thinking;
-				m_conversationView.ShowPendingReply(thinking);
+				m_conversationView.ShowPendingReply($"Thinking {waited:F0}s");
+				state = "Thinking...";
+				m_timerText.text = $"{waited:F1} s";
 				break;
 		}
+		m_statusText.text = StatusLine(state);
 
 		bool isAskingToReset = Time.time - m_resetAskedAt < CONFIRM_SECONDS;
 		if (!isAskingToReset && m_resetLabel.text != RESET_WORD)
@@ -244,6 +254,28 @@ public class VoiceMenu : MonoBehaviour
 	private bool IsBusy
 	{
 		get { return m_recorder.State != VoiceRecorder.EVoiceRecorderState.Idle; }
+	}
+
+	private void ShowNotice(string a_notice)
+	{
+		m_notice = a_notice;
+		m_noticeAt = Time.time;
+	}
+
+	// Idle, the strip keeps the last notice. Busy, a fresh notice shows for a moment and then the state comes back.
+	private string StatusLine(string a_state)
+	{
+		if (!IsBusy)
+		{
+			return m_notice;
+		}
+		bool isNoticeFresh = Time.time - m_noticeAt < NOTICE_SECONDS;
+		bool hasNotice = !string.IsNullOrEmpty(m_notice);
+		if (isNoticeFresh && hasNotice)
+		{
+			return m_notice;
+		}
+		return a_state;
 	}
 
 	private void OnRecordToggled()
@@ -282,7 +314,7 @@ public class VoiceMenu : MonoBehaviour
 		{
 			// The sentence under way belongs to the chat it was started in.
 			ShowTabs();
-			m_statusText.text = "Finish the sentence first.";
+			ShowNotice("Finish the sentence first.");
 			return;
 		}
 		ShowChat(a_chat);
@@ -301,19 +333,11 @@ public class VoiceMenu : MonoBehaviour
 		m_client.Chat = a_chat;
 		m_resetAskedAt = NEVER;
 		m_clearAskedAt = NEVER;
-		m_statusText.text = "";
+		ShowNotice("");
 		bool isGroup = a_chat == EVoiceChat.Group;
 		// The private chat changes nothing anyone else sees, so Reset layers stays visible but greyed out there.
 		m_resetButton.isInteractable = isGroup;
 		ShowTabs();
-		if (isGroup)
-		{
-			m_chatHintText.text = "<b>Group chat</b>: everyone at the table sees it, and it can change the map.";
-		}
-		else
-		{
-			m_chatHintText.text = "<b>Private chat</b>: only you see it. It answers questions and changes nothing.";
-		}
 		m_conversationView.ShowChat(a_chat);
 		m_details.ShowChat(a_chat);
 		m_guidePanel.ShowChat(a_chat);
@@ -323,7 +347,7 @@ public class VoiceMenu : MonoBehaviour
 	{
 		if (IsBusy)
 		{
-			m_statusText.text = "Wait for the answer first.";
+			ShowNotice("Wait for the answer first.");
 			return;
 		}
 		bool isConfirming = Time.time - m_resetAskedAt < CONFIRM_SECONDS;
@@ -332,14 +356,14 @@ public class VoiceMenu : MonoBehaviour
 			m_resetAskedAt = Time.time;
 			m_clearAskedAt = NEVER;
 			m_resetLabel.text = "Press again";
-			m_statusText.text = "Press Reset layers again to switch every layer on or off as the session started, for everyone. Where layers sit on the table stays.";
+			ShowNotice("Press Reset layers again to switch every layer on or off as the session started, for everyone. Where layers sit on the table stays.");
 			return;
 		}
 
 		m_resetAskedAt = NEVER;
 		m_resetLabel.text = RESET_WORD;
 		string mapLine = VoiceLayerCommands.ResetToSessionStart(VoiceLayerCommands.CommandableLayers());
-		m_statusText.text = $"Map: {mapLine}";
+		ShowNotice($"Map: {mapLine}");
 		m_client.NoteMapReset();
 	}
 
@@ -357,7 +381,7 @@ public class VoiceMenu : MonoBehaviour
 		if (IsBusy)
 		{
 			// The answer still on its way belongs to the old conversation and would bring it back.
-			m_statusText.text = "Wait for the answer first.";
+			ShowNotice("Wait for the answer first.");
 			return;
 		}
 		bool isConfirming = Time.time - m_clearAskedAt < CONFIRM_SECONDS;
@@ -368,11 +392,11 @@ public class VoiceMenu : MonoBehaviour
 			m_clearLabel.text = "Press again";
 			if (m_openChat == EVoiceChat.Group)
 			{
-				m_statusText.text = "Press Clear chat again to empty the group chat for everyone. The map stays as it is.";
+				ShowNotice("Press Clear chat again to empty the group chat for everyone. The map stays as it is.");
 			}
 			else
 			{
-				m_statusText.text = "Press Clear chat again to empty your private chat.";
+				ShowNotice("Press Clear chat again to empty your private chat.");
 			}
 			return;
 		}
@@ -381,7 +405,7 @@ public class VoiceMenu : MonoBehaviour
 		m_clearLabel.text = CLEAR_WORD;
 		if (m_openChat == EVoiceChat.Group)
 		{
-			m_statusText.text = "Clearing...";
+			ShowNotice("Clearing...");
 			m_client.ClearGroupChat();
 			return;
 		}
@@ -392,18 +416,18 @@ public class VoiceMenu : MonoBehaviour
 		m_privateTurnCount = 0;
 		string at = DateTime.Now.ToString("HH:mm");
 		m_conversationView.AddBanner(EVoiceChat.Private, $"Cleared by you ({VoiceClient.SpeakerName()}) at {at}.");
-		m_statusText.text = "";
+		ShowNotice("");
 	}
 
 	private void OnGroupCleared(VoiceCleared a_cleared)
 	{
 		ClearGroupChat(a_cleared);
-		m_statusText.text = "";
+		ShowNotice("");
 	}
 
 	private void OnRequestFailed(string a_message)
 	{
-		m_statusText.text = a_message;
+		ShowNotice(a_message);
 	}
 
 	private void ClearGroupChat(VoiceCleared a_cleared)
@@ -434,10 +458,12 @@ public class VoiceMenu : MonoBehaviour
 				m_recordLabel.text = m_recordWord;
 				break;
 			case VoiceRecorder.EVoiceRecorderState.Recording:
-				m_statusText.text = "";
+				m_recordLabel.text = "Press to send";
+				ShowNotice("");
 				m_conversationView.BeginPendingTurn("Recording 0s");
 				break;
 			case VoiceRecorder.EVoiceRecorderState.Sending:
+				m_recordLabel.text = "Please wait";
 				m_sendStartTime = Time.time;
 				m_pendingTranscript = null;
 				m_conversationView.ShowPendingWords("...");
@@ -448,7 +474,8 @@ public class VoiceMenu : MonoBehaviour
 	private void OnRecordingRejected(string a_reason)
 	{
 		m_conversationView.DropPendingTurn();
-		m_statusText.text = a_reason;
+		m_timerText.text = "";
+		ShowNotice(a_reason);
 	}
 
 	private void OnTranscriptReceived(string a_transcript)
@@ -505,7 +532,7 @@ public class VoiceMenu : MonoBehaviour
 		m_healthText.text = a_line;
 	}
 
-	// "• ready" in green when every part of the line says ok, otherwise a red dot and the first part that does not.
+	// "• All services ok" in green when every part of the line says ok, otherwise a red dot and the first part that does not.
 	private static string ShortHealth(string a_line)
 	{
 		string[] parts = a_line.Split(", ");
@@ -517,12 +544,22 @@ public class VoiceMenu : MonoBehaviour
 				return $"<color={HEALTH_BAD}><size=150%>•</size></color> {part}";
 			}
 		}
-		return $"<color={HEALTH_GOOD}><size=150%>•</size></color> ready";
+		return $"<color={HEALTH_GOOD}><size=150%>•</size></color> All services ok";
 	}
 
 	// a_turnNumber is the helper's number for the turn, or 0 when it gave none (a failure, nothing heard).
 	private void FinishTurn(VoiceTurn a_turn, int a_turnNumber)
 	{
+		float took = Time.time - m_sendStartTime;
+		if (a_turn.HasFailed)
+		{
+			m_timerText.text = $"Failed after {took:F1} s";
+		}
+		else
+		{
+			m_timerText.text = $"Answered in {took:F1} s";
+		}
+
 		int shownNumber = a_turnNumber;
 		if (m_sentenceChat == EVoiceChat.Private)
 		{
