@@ -9,11 +9,20 @@ namespace MSP.Scripts.GisData
     {
         public const int DRAWING_LAYER_ID = -1;
 
-        GameObjectSet m_drawingLineSet;
+        private const string OTHER_TYPE_NAME = "Other";
 
-        public DrawingLayerPayloadProvider(GameObjectSet a_drawingLineSet)
+        private readonly GameObjectSet m_drawingLineSet;
+        private readonly PenColorPalette m_colorPalette;
+
+        //Layer types are the palette colours in palette order, followed by one "Other" type
+        //for lines whose colour isn't in the palette. Indices are stable regardless of which
+        //colours are currently drawn, so a type always means the same colour.
+        private int OtherTypeIndex => m_colorPalette != null ? m_colorPalette.Count : 0;
+
+        public DrawingLayerPayloadProvider(GameObjectSet a_drawingLineSet, PenColorPalette a_colorPalette)
         {
             m_drawingLineSet = a_drawingLineSet;
+            m_colorPalette = a_colorPalette;
         }
 
         public bool TryGetAsset(int a_layerId, string a_assetKey, out LayerAsset a_asset)
@@ -37,19 +46,50 @@ namespace MSP.Scripts.GisData
 
             }
 
-				a_manifest = new JObject
-				{
-					["id"] = DRAWING_LAYER_ID,
-					["kind"] = LayerKind.Vector.ToString(),
-					["sortOrder"] = 1,
-					["name"] = "Drawing",
-					["short"] = "Drawing",
-					["tags"] = new JArray("Line", "Drawing"),
-					["types"] = new JArray(new JObject { ["name"] = "Drawing" }),
-					["data"] = BuildVectorData()
-				};
-				return true;
+			a_manifest = new JObject
+			{
+				["id"] = DRAWING_LAYER_ID,
+				["kind"] = LayerKind.Vector.ToString(),
+				["sortOrder"] = 1,
+				["name"] = "Drawing",
+				["short"] = "Drawing",
+				["tags"] = new JArray("Mixed", "Drawing"),
+				["types"] = BuildTypes(),
+				["data"] = BuildVectorData()
+			};
+			return true;
         }
+
+        private JArray BuildTypes()
+		{
+			JArray types = new JArray();
+			if (m_colorPalette != null)
+			{
+				foreach (PenColorPalette.Entry entry in m_colorPalette.Entries)
+				{
+					types.Add(new JObject
+					{
+						["name"] = entry.Name,
+						["colour"] = ToHex(entry.Color)
+					});
+				}
+			}
+
+			types.Add(new JObject { ["name"] = OTHER_TYPE_NAME });
+			return types;
+		}
+
+		private int GetTypeIndex(Color a_lineColor)
+		{
+			if (m_colorPalette != null && m_colorPalette.TryGetIndex(a_lineColor, out int index))
+				return index;
+			return OtherTypeIndex;
+		}
+
+		private static string ToHex(Color a_color)
+		{
+			return "#" + ColorUtility.ToHtmlStringRGBA(a_color);
+		}
 
         private JObject BuildVectorData()
 		{
@@ -67,10 +107,10 @@ namespace MSP.Scripts.GisData
 				{
 					["points"] = BuildConfigSpacePoints(line),
 					["gaps"] = JValue.CreateNull(),
-					["types"] = new JArray(0),
+					["types"] = new JArray(GetTypeIndex(line.LineColor)),
 					["metadata"] = new JObject
 					{
-						["colour"] = "#" + ColorUtility.ToHtmlStringRGBA(line.LineColor),
+						["colour"] = ToHex(line.LineColor),
 						["width"] = line.LineWidth,
 						["closed"] = line.IsClosed
 					}
@@ -89,14 +129,12 @@ namespace MSP.Scripts.GisData
 		private static JArray BuildConfigSpacePoints(PenLine a_line)
 		{
 			ImportedConfigRoot configRoot = ImportedConfigRoot.Instance;
-			Transform lineTransform = a_line.transform;
-			Transform rootTransform = configRoot.transform;
 
 			JArray points = new JArray();
 			foreach (PenLinePoint point in a_line.Points)
 			{
-				Vector3 world = lineTransform.TransformPoint(point.Position);
-				Vector3 rootLocal = rootTransform.InverseTransformPoint(world);
+				Vector3 world = a_line.transform.TransformPoint(point.Position);
+				Vector3 rootLocal = configRoot.transform.InverseTransformPoint(world);
 				Vector3 config = configRoot.WorldToConfigSpace(rootLocal);
 				points.Add(new JArray(config.x, config.z));
 			}

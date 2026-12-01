@@ -8,12 +8,8 @@ public class PenNetworking : NetworkBehaviour
 {
 	private Pen m_pen;
 
-	[SerializeField]
-	[ReadOnly]
-	private NetworkVariable<Color> m_syncedPenColor = new NetworkVariable<Color>(Color.white,NetworkVariableReadPermission.Everyone,NetworkVariableWritePermission.Owner);
-	[SerializeField]
-	[ReadOnly]
-	private NetworkVariable<float> m_syncedPenWidth = new NetworkVariable<float>(1,NetworkVariableReadPermission.Everyone,NetworkVariableWritePermission.Owner);
+	[SerializeField] [ReadOnly] private NetworkVariable<Color> m_syncedPenColor = new NetworkVariable<Color>(Color.white,NetworkVariableReadPermission.Everyone,NetworkVariableWritePermission.Owner);
+	[SerializeField] [ReadOnly] private NetworkVariable<float> m_syncedPenWidth = new NetworkVariable<float>(1,NetworkVariableReadPermission.Everyone,NetworkVariableWritePermission.Owner);
 
 	private void Awake()
 	{

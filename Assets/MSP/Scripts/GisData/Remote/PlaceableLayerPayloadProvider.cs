@@ -103,10 +103,9 @@ namespace MSP.Scripts.GisData
 					});
 				}
 
-				Transform toolTransform = tool.transform;
 				a_objects.Add(new JObject
 				{
-					["points"] = new JArray(WorldToConfigPoint(toolTransform.position)),
+					["points"] = new JArray(WorldToConfigPoint(tool.transform.position)),
 					["gaps"] = JValue.CreateNull(),
 					["types"] = new JArray(typeIndex),
 					["metadata"] = new JObject
@@ -115,7 +114,7 @@ namespace MSP.Scripts.GisData
 						["categoryIndex"] = indexData.CategoryIndex,
 						["entryIndex"] = indexData.EntryIndex,
 						["visual"] = visualName,
-						["heading"] = WorldToConfigHeading(toolTransform.forward)
+						["heading"] = WorldToConfigHeading(tool.transform.forward)
 					}
 				});
 			}

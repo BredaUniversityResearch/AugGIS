@@ -4,7 +4,7 @@ using UnityEngine;
 [CustomEditor(typeof(PenToolStation))]
 public class PenToolStationEditor : ToolStationEditor
 {
-	SerializedProperty m_colorEntries;
+	SerializedProperty m_colorPalette;
 	SerializedProperty m_thicknessEntries;
 
 	
@@ -16,7 +16,7 @@ public class PenToolStationEditor : ToolStationEditor
 	{
 		base.LoadProperties();
 
-		m_colorEntries = serializedObject.FindProperty("m_colorEntries");
+		m_colorPalette = serializedObject.FindProperty("m_colorPalette");
 		m_thicknessEntries = serializedObject.FindProperty("m_thicknessEntries");
 	}
 
@@ -25,9 +25,14 @@ public class PenToolStationEditor : ToolStationEditor
 		if(a_categorySettings.name.ToLower() == "color")
 		{
 			PenToolStationColorCategoryEntry entry = a_entry as PenToolStationColorCategoryEntry;
-			SerializedProperty colorEntry = m_colorEntries.GetArrayElementAtIndex(m_assignedColorEntryCount);
-			Color color = colorEntry.colorValue;
-			entry.SetPenColor(color);
+			PenColorPalette palette = m_colorPalette.objectReferenceValue as PenColorPalette;
+			if (palette == null || m_assignedColorEntryCount >= palette.Count)
+			{
+				Debug.LogError($"{nameof(PenToolStation)} has no colour palette assigned, or the palette has fewer colours than the colour category has entries.", target);
+				return;
+			}
+
+			entry.SetPenColor(palette.Entries[m_assignedColorEntryCount].Color);
 			m_assignedColorEntryCount++;
 		}
 		else if(a_categorySettings.name.ToLower() == "thickness")

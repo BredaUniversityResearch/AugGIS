@@ -68,6 +68,10 @@ public class WorldManager : NetworkBehaviour
 
 	[SerializeField]
 	[Required]
+	private PenColorPalette m_penColorPalette;
+
+	[SerializeField]
+	[Required]
 	private ToolPrefabRegistry m_toolPrefabRegistry;
 	public ToolPrefabRegistry ToolPrefabRegistry => m_toolPrefabRegistry;
 
@@ -121,7 +125,7 @@ public class WorldManager : NetworkBehaviour
 
 			m_gisHttpServer = new GisHttpServer(
 				new ILayerPayloadProvider[] {new SqliteLayerPayloadProvider(m_gisDatabaseService.DatabasePath), 
-				new DrawingLayerPayloadProvider(m_lineDrawingSet),
+				new DrawingLayerPayloadProvider(m_lineDrawingSet, m_penColorPalette),
 				new PlaceableLayerPayloadProvider(m_mapPawnSet)},
 				new GpkgLayerStore(m_gisDatabaseService.DatabasePath), 
 				GisHttpServer.ResolvePort());
