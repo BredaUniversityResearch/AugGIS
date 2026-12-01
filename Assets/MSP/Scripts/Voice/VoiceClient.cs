@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using POV_Unity;
@@ -55,6 +57,9 @@ public class VoiceClient : MonoBehaviour
 	// A map reset note or a clear that did not go through, with the line for the panel.
 	public event Action<string> RequestFailed;
 
+	// The line Export data ends with: where the files went, or why nothing was exported.
+	public event Action<string> ExportFinished;
+
 	/// <summary>Which chat the next recording is sent to.</summary>
 	public EVoiceChat Chat { get; set; } = EVoiceChat.Group;
 
@@ -79,7 +84,7 @@ public class VoiceClient : MonoBehaviour
 	private void Awake()
 	{
 		m_recorder = GetComponent<VoiceRecorder>();
-		m_group = FindFirstObjectByType<VoiceGroupChannel>();
+		m_group = FindAnyObjectByType<VoiceGroupChannel>();
 	}
 
 	private void OnEnable()
@@ -159,6 +164,13 @@ public class VoiceClient : MonoBehaviour
 	{
 		get
 		{
+			// A headset that hosts has no voice helper of its own, so a typed address comes first.
+			string typedAddress = VoiceHelperAddress.Saved;
+			if (typedAddress.Length > 0)
+			{
+				return typedAddress;
+			}
+
 			string sessionAddress = SessionAddress();
 			if (IsRemoteAddress(sessionAddress))
 			{
@@ -344,6 +356,108 @@ public class VoiceClient : MonoBehaviour
 		return string.Join(",", numbers);
 	}
 
+	/// <summary>
+	/// Asks the interface to write every layer on the table into its exports folder. The interface reads the
+	/// layers from the session host's layer API itself; <see cref="ExportFinished"/> carries the line for the panel.
+	/// </summary>
+	public void ExportTable()
+	{
+		StartCoroutine(RequestExport());
+	}
+
+	private IEnumerator RequestExport()
+	{
+		List<ALayer> layers = new List<ALayer>();
+		if (LayerManager.Instance != null)
+		{
+			layers.AddRange(LayerManager.Instance.AllLayers);
+		}
+
+		WWWForm form = new WWWForm();
+		form.AddField("session_host", SessionHostForHelper());
+		form.AddField("table", TableJson(layers));
+		string url = $"http://{InterfaceHost}:{m_interfacePort}/export";
+
+		using (UnityWebRequest request = UnityWebRequest.Post(url, form))
+		{
+			request.timeout = m_timeoutSeconds;
+			yield return request.SendWebRequest();
+
+			bool neverAnswered = request.result == UnityWebRequest.Result.ConnectionError;
+			if (neverAnswered)
+			{
+				ExportFinished?.Invoke($"Nothing exported: no answer from {url}.");
+				yield break;
+			}
+
+			string line = $"Export answered HTTP {request.responseCode}.";
+			try
+			{
+				JObject answer = JObject.Parse(request.downloadHandler.text);
+				string answerLine = answer.Value<string>("line");
+				if (!string.IsNullOrEmpty(answerLine))
+				{
+					line = answerLine;
+				}
+			}
+			catch (Exception)
+			{
+				// Not JSON: the status line above is all there is to say.
+			}
+			ExportFinished?.Invoke(line);
+		}
+	}
+
+	// The layers with their ids in the host's database, under the names the helper knows them by, and their types
+	// with the colour each shows now, for a colour change and its undo.
+	private static string TableJson(List<ALayer> a_layers)
+	{
+		JArray table = new JArray();
+		foreach (ALayer layer in a_layers)
+		{
+			JObject entry = new JObject();
+			entry["id"] = layer.LayerId;
+			entry["name"] = VoiceLayerCommands.DisplayName(layer);
+			entry["types"] = VoiceLayerCommands.TypesWithColours(layer);
+			table.Add(entry);
+		}
+		return table.ToString(Formatting.None);
+	}
+
+	// The session host's IP as the helper can reach it: the joined host, or this machine's own LAN address when
+	// it is the host itself. Empty when neither is known; the helper then tries its Docker host.
+	private static string SessionHostForHelper()
+	{
+		string sessionAddress = SessionAddress();
+		if (IsRemoteAddress(sessionAddress))
+		{
+			return sessionAddress;
+		}
+		return LocalNetworkAddress();
+	}
+
+	// Connecting a UDP socket sends nothing; it only makes the system pick the network card it would use.
+	private static string LocalNetworkAddress()
+	{
+		try
+		{
+			using (Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp))
+			{
+				socket.Connect("10.255.255.255", 1);
+				IPEndPoint endPoint = socket.LocalEndPoint as IPEndPoint;
+				if (endPoint == null)
+				{
+					return "";
+				}
+				return endPoint.Address.ToString();
+			}
+		}
+		catch (Exception)
+		{
+			return "";
+		}
+	}
+
 	// The IP the session was created or joined with, or null when no session is running.
 	private static string SessionAddress()
 	{
@@ -418,6 +532,9 @@ public class VoiceClient : MonoBehaviour
 		{
 			form.AddField("region", region);
 		}
+		// The helper puts downloads on this host's map and measures the table's own layers through its layer API.
+		form.AddField("session_host", SessionHostForHelper());
+		form.AddField("table", TableJson(layers));
 
 		string url = $"http://{InterfaceHost}:{m_interfacePort}/voice";
 		float startTime = Time.realtimeSinceStartup;
