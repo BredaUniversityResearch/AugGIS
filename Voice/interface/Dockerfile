@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py checks.py conversation.py voice-prompt.json voice-instructions.md ./
+COPY app.py checks.py conversation.py on_map.py session_api.py voice-prompt.json voice-instructions.md ./
 
 EXPOSE 8080
 

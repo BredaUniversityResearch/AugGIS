@@ -41,7 +41,7 @@ namespace MSP.Scripts.GisData
 					points = ToObjectOrNull<float[][]>(objectToken["points"]),
 					gaps = ToObjectOrNull<float[][][]>(objectToken["gaps"]),
 					types = ToObjectOrNull<int[]>(objectToken["types"]),
-					metadata = objectToken["metadata"] as JObject
+					metadata = ToObjectOrNull<JObject>(objectToken["metadata"])
 				};
 			}
 
@@ -77,6 +77,14 @@ namespace MSP.Scripts.GisData
 		{
 			if (a_token == null || a_token.Type == JTokenType.Null)
 				return null;
+
+			//A manifest read on the host itself still holds the database's JSON text as
+			//JRaw, which ToObject cannot convert; over HTTP it arrives already parsed.
+			if (a_token is JRaw rawToken)
+			{
+				string json = (string)rawToken.Value;
+				return JToken.Parse(json).ToObject<T>();
+			}
 
 			return a_token.ToObject<T>();
 		}

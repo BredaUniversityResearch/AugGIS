@@ -80,6 +80,7 @@ from fastapi.responses import JSONResponse, Response
 
 import checks
 import conversation
+import session_api
 
 WHISPER_URL = os.getenv("WHISPER_URL", "http://whisper:9000")
 LLM_URL = os.getenv("LLM_URL", "http://llm:11434")
@@ -105,7 +106,8 @@ async def transcribe(wav: bytes, filename: str, expected: list[str], vad: bool) 
         wav: The WAV file contents.
         filename: Name to send with the upload.
         expected: Words fed in as initial_prompt, so they are expected vocabulary. Without
-            them "Bathymetry" comes back as "bath symmetry".
+            them "Bathymetry" comes back as "bath symmetry". Kept short (checks.whisper_words):
+            a long prompt makes Whisper repeat itself.
         vad: Whether to run Whisper's silence filter.
 
     Returns:
@@ -179,6 +181,8 @@ async def voice(
     shown: str = Form(""),
     mode: str = Form("group"),
     speaker: str = Form(""),
+    session_host: str = Form(""),
+    table: str = Form("[]"),
 ):
     """Take one spoken sentence and answer with what to do on the map and what was found.
 
@@ -198,6 +202,10 @@ async def voice(
             undone to the real earlier state. Empty means not sent.
         mode: "group" (the session's shared chat, which may change the map) or "private" (questions only).
         speaker: Who is speaking, such as "Headset 2", shown to the others in the group chat.
+        session_host: The session host's IP; the helper puts downloaded layers on its map and reads the table's
+            layers from its layer API (port 50124). Empty: only host.docker.internal is tried.
+        table: JSON array [{"id": 3, "name": "Wind Farms"}, ...] of the layers on the table with their ids
+            in the host's database, so a measure can use their own data.
 
     Returns:
         The transcript, the operations to apply to the map, the catalogue layers found per
@@ -243,16 +251,19 @@ async def voice(
         return JSONResponse({"error": "send audio or text"}, status_code=400)
 
     if audio is not None:
-        expected = map_layers + conversation.load_voice_prompt()["whisper_vocabulary"]
+        expected = checks.whisper_words(map_layers, conversation.load_voice_prompt()["whisper_vocabulary"])
         vad = str(trim).strip().lower() not in FALSE_WORDS
         stage = time.perf_counter()
         try:
-            transcript = await transcribe(await audio.read(), audio.filename or "a.wav", expected, vad)
+            heard = await transcribe(await audio.read(), audio.filename or "a.wav", expected, vad)
         except Exception as exc:
             log.exception("whisper failed")
             return JSONResponse({"error": f"speech-to-text unavailable: {exc}"}, status_code=503)
         stt_ms = round((time.perf_counter() - stage) * 1000)
 
+        transcript = checks.clean_transcript(heard)
+        if transcript != heard:
+            log.info("transcript cleaned: %r -> %r", heard, transcript)
         if checks.is_list_echo(transcript, expected):
             log.info("list echo suppressed: %r", transcript)
             transcript = ""
@@ -282,7 +293,8 @@ async def voice(
     stage = time.perf_counter()
     try:
         result = await conversation.turn(transcript, map_layers, state, download_region, region_problem,
-                                         shown_layers, mode.strip().lower(), speaker.strip())
+                                         shown_layers, mode.strip().lower(), speaker.strip(),
+                                         session_api.parse_session(session_host, table))
     except Exception as exc:
         log.exception("conversation failed")
         return JSONResponse({"error": f"language model or search unavailable: {exc}", "transcript": transcript},
@@ -314,6 +326,8 @@ async def voice(
         log.info("voice download %s:%s -> %s", done["source"], done["name"], done["line"])
     for done in result.get("measures", []):
         log.info("voice measure %s %s %s -> %s", done["op"], done["a"], done["b"], done["line"])
+    for problem in result.get("problems", []):
+        log.warning("voice problem: %s", problem)
     log.info("voice reply %r (%s)", result["reply"], result.get("kind", ""))
     return result
 
@@ -365,3 +379,23 @@ async def search(request: Request):
 async def download(request: Request):
     """The search service's POST /download, on this address."""
     return await pass_on("/download", request)
+
+
+@app.post("/export")
+async def export(session_host: str = Form(""), table: str = Form("[]")):
+    """Write every layer on the table, read from the session host's layer API, into Voice/exports/.
+
+    Takes the same session_host and table as /voice. Answers {"folder", "layers", "skipped", "line"}, or 502
+    with {"error", "line"} when the host does not answer.
+    """
+    session = session_api.parse_session(session_host, table)
+    if not session["table"]:
+        line = "Nothing to export: the headset sent no layers on the table."
+        return JSONResponse({"error": line, "line": line}, status_code=400)
+    try:
+        result = await session_api.export_table(session)
+    except session_api.HostUnreachable as exc:
+        line = "Nothing exported: " + str(exc) + "."
+        return JSONResponse({"error": line, "line": line}, status_code=502)
+    log.info("export: %s", result["line"])
+    return result

@@ -84,6 +84,7 @@ namespace MSP.Scripts.GisData
 	public class GeoJsonLayerConverter
 	{
 		private const string UnknownTypeName = "Unknown";
+		private const string TypeColourProperty = "auggis_colour";
 		private const int BufferSize = 81920;
 		private static readonly string[] DefaultPalette =
 		{
@@ -422,12 +423,34 @@ namespace MSP.Scripts.GisData
 
 			index = m_result.Types.Count;
 			m_typeIndices[name] = index;
+			string colour = TypeColour(a_properties, index);
+			//The display methods read a type's colour from polygonColor, lineColor or pointColor, not "colour"
 			m_result.Types.Add(new JObject
 			{
 				["name"] = name,
-				["colour"] = m_options.Colour ?? DefaultPalette[index % DefaultPalette.Length]
+				["colour"] = colour,
+				["polygonColor"] = colour,
+				["lineColor"] = colour,
+				["pointColor"] = colour
 			});
 			return index;
+		}
+
+		//A feature may carry its type's colour itself (the voice helper sends the source's legend colour);
+		//otherwise the upload's colour, otherwise the palette
+		private string TypeColour(JObject a_properties, int a_index)
+		{
+			JToken given = a_properties?[TypeColourProperty];
+			bool hasGiven = given != null && given.Type == JTokenType.String;
+			if (hasGiven)
+			{
+				return (string)given;
+			}
+			if (m_options.Colour != null)
+			{
+				return m_options.Colour;
+			}
+			return DefaultPalette[a_index % DefaultPalette.Length];
 		}
 	}
 }

@@ -75,6 +75,11 @@ services:
       # `docker restart auggis-interface` applies in about 3 seconds with no rebuild.
       - ./interface/voice-prompt.json:/app/voice-prompt.json:ro
       - ./interface/voice-instructions.md:/app/voice-instructions.md:ro
+      # "Export data" writes the table's layers here, read from the session host's layer API.
+      - ./exports:/exports
+    # Lets the helper reach the session host's layer API when the laptop itself hosts.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on: [whisper, llm, search]
     restart: unless-stopped
 

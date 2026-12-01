@@ -2,3 +2,5 @@ __pycache__/
 .pytest_cache/
 # BUas AI Assistants keys for the interface, read by docker compose. Never commit.
 .env
+# Layers written by Export data (interface /export).
+exports/

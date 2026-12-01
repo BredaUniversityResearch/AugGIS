@@ -5,6 +5,7 @@ using System.IO;
 using MSP.Scripts.GisData;
 using MSP.Scripts.Session;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using POV_Unity;
 using Sirenix.OdinInspector;
 using Unity.Collections;
@@ -83,6 +84,14 @@ public class WorldManager : NetworkBehaviour
 
 	private GisDatabaseService m_gisDatabaseService;
 	private GisHttpServer m_gisHttpServer;
+	//Host only: writes to the database, shared by uploads and colour changes so they wait for each other
+	private GpkgLayerStore m_layerStore;
+
+	private const int TYPES_PER_COLOUR_MESSAGE = 20;
+	//Host only: per layer id, the colour fields its changed types had at the start ({"<type index>": fields})
+	private readonly Dictionary<int, JObject> m_startTypeColours = new Dictionary<int, JObject>();
+	//Colour changes for layers this machine has not imported yet, per layer id, in the order they came
+	private readonly Dictionary<int, List<JObject>> m_waitingTypeColours = new Dictionary<int, List<JObject>>();
 
 	private class HeldBackLayer
 	{
@@ -112,6 +121,7 @@ public class WorldManager : NetworkBehaviour
 		m_worldPoseData.SetRootTransform(m_worldRootTransform);
 		SessionManager.Instance.SessionFSM.OnStateEnter += OnSessionStateEntered;
 		m_gameMasterWorldScale.OnValueChanged += OnWorldScaleValueChanged;
+		ImportedConfigRoot.Instance.m_onLayerImported += ApplyWaitingColours;
 
 		if (IsServer)
 		{
@@ -119,7 +129,8 @@ public class WorldManager : NetworkBehaviour
 			//layers over HTTP and have no local copy.
 			m_gisDatabaseService.Open();
 
-			m_gisHttpServer = new GisHttpServer(new SqliteLayerPayloadProvider(m_gisDatabaseService.DatabasePath), new GpkgLayerStore(m_gisDatabaseService.DatabasePath), GisHttpServer.ResolvePort());
+			m_layerStore = new GpkgLayerStore(m_gisDatabaseService.DatabasePath);
+			m_gisHttpServer = new GisHttpServer(new SqliteLayerPayloadProvider(m_gisDatabaseService.DatabasePath), m_layerStore, GisHttpServer.ResolvePort());
 			m_gisHttpServer.Start();
 			//default region coords if none is set in enviorment variables
 			//Small sample
@@ -247,6 +258,234 @@ public class WorldManager : NetworkBehaviour
 
 			LayerCatalogue.Instance.AddLayer(a_layer, a_kind, a_layer.LayerId);
 		});
+	}
+
+	/// <summary>
+	/// Changes the colour some types of a vector layer show, for everyone in the session. The host writes it
+	/// into the database first, so a headset that loads the layer later gets the new colour, then every machine
+	/// changes its own copy of the types and draws the layer again.
+	/// </summary>
+	/// <param name="a_colour">"#RRGGBB", which keeps each type's transparency, or "#RRGGBBAA".</param>
+	public void ChangeTypeColours(int a_layerId, int[] a_typeIndices, string a_colour)
+	{
+		ChangeTypeColoursServerRPC(a_layerId, a_typeIndices, a_colour);
+	}
+
+	/// <summary>
+	/// Like ChangeTypeColours, but sets each type's colour fields exactly, to put earlier colours back (an undo).
+	/// a_fieldsByTypeJson is {"<type index>": {"polygonColor": "#RRGGBBAA", "lineColor": null, ...}, ...}.
+	/// </summary>
+	public void SetTypeColourFields(int a_layerId, string a_fieldsByTypeJson)
+	{
+		SetTypeColourFieldsServerRPC(a_layerId, a_fieldsByTypeJson);
+	}
+
+	/// <summary>Puts every type colour changed during the session back as the session started, for everyone.</summary>
+	public void ResetTypeColours()
+	{
+		ResetTypeColoursServerRPC();
+	}
+
+	[Rpc(SendTo.Server, RequireOwnership = false)]
+	private void ChangeTypeColoursServerRPC(int a_layerId, int[] a_typeIndices, string a_colour)
+	{
+		if (!LayerTypeColour.IsColour(a_colour))
+		{
+			Debug.LogWarning($"[WorldManager] '{a_colour}' is not a colour, layer {a_layerId} was not changed");
+			return;
+		}
+		StoreTypeColours(a_layerId, a_typeIndices, a_colour, null, true);
+	}
+
+	[Rpc(SendTo.Server, RequireOwnership = false)]
+	private void SetTypeColourFieldsServerRPC(int a_layerId, string a_fieldsByTypeJson)
+	{
+		JObject fieldsByType = ParseFieldsByType(a_fieldsByTypeJson);
+		if (fieldsByType == null)
+		{
+			Debug.LogWarning($"[WorldManager] Unreadable colour fields for layer {a_layerId}, it was not changed");
+			return;
+		}
+		StoreTypeColours(a_layerId, null, null, fieldsByType, true);
+	}
+
+	[Rpc(SendTo.Server, RequireOwnership = false)]
+	private void ResetTypeColoursServerRPC()
+	{
+		//Copied first, because entries are removed while going through them
+		List<int> changedLayers = new List<int>(m_startTypeColours.Keys);
+		foreach (int layerId in changedLayers)
+		{
+			JObject startFields = m_startTypeColours[layerId];
+			m_startTypeColours.Remove(layerId);
+			StoreTypeColours(layerId, null, null, startFields, false);
+		}
+	}
+
+	//Async because the database write waits for an upload in progress, which must not hold up the frame.
+	//The new colours are a_colour for a_typeIndices, or exactly a_fieldsByType when that is given.
+	//a_rememberStart is false for a reset, whose "before" colours are the changed ones, not the start ones.
+	private async void StoreTypeColours(int a_layerId, int[] a_typeIndices, string a_colour, JObject a_fieldsByType, bool a_rememberStart)
+	{
+		TypeColourChange change;
+		try
+		{
+			if (a_fieldsByType != null)
+			{
+				change = await m_layerStore.SetTypeFieldsAsync(a_layerId, a_fieldsByType);
+			}
+			else
+			{
+				change = await m_layerStore.ChangeTypeColoursAsync(a_layerId, a_typeIndices, a_colour);
+			}
+		}
+		catch (Exception exception)
+		{
+			Debug.LogError($"[WorldManager] Could not write the colours of layer {a_layerId}: {exception.Message}");
+			return;
+		}
+
+		if (change == null)
+		{
+			Debug.LogWarning($"[WorldManager] Layer {a_layerId} or one of its types is not in the database, its colours were not changed");
+			return;
+		}
+		if (a_rememberStart)
+		{
+			RememberStartColours(a_layerId, change.Before);
+		}
+		if (!IsSpawned)
+		{
+			return;
+		}
+		SendTypeColourFields(a_layerId, change.After);
+	}
+
+	//Host only: the colour fields each changed type had before its first change, for ResetTypeColours
+	private void RememberStartColours(int a_layerId, JObject a_before)
+	{
+		if (!m_startTypeColours.TryGetValue(a_layerId, out JObject startFields))
+		{
+			startFields = new JObject();
+			m_startTypeColours[a_layerId] = startFields;
+		}
+		foreach (JProperty type in a_before.Properties())
+		{
+			if (startFields[type.Name] == null)
+			{
+				startFields[type.Name] = type.Value.DeepClone();
+			}
+		}
+	}
+
+	//A few types per message, so a layer with a long legend does not make one message too big to send
+	private void SendTypeColourFields(int a_layerId, JObject a_fieldsByType)
+	{
+		JObject chunk = new JObject();
+		foreach (JProperty type in a_fieldsByType.Properties())
+		{
+			chunk[type.Name] = type.Value;
+			if (chunk.Count == TYPES_PER_COLOUR_MESSAGE)
+			{
+				TypeColourFieldsChangedRPC(a_layerId, chunk.ToString(Formatting.None));
+				chunk = new JObject();
+			}
+		}
+		if (chunk.Count > 0)
+		{
+			TypeColourFieldsChangedRPC(a_layerId, chunk.ToString(Formatting.None));
+		}
+	}
+
+	[Rpc(SendTo.Everyone)]
+	private void TypeColourFieldsChangedRPC(int a_layerId, string a_fieldsByTypeJson)
+	{
+		JObject fieldsByType = ParseFieldsByType(a_fieldsByTypeJson);
+		if (fieldsByType == null)
+		{
+			return;
+		}
+
+		VectorLayer layer = LoadedVectorLayer(a_layerId);
+		if (layer == null)
+		{
+			//Still loading here: its data may have been fetched before the host stored this change, so the change is
+			//applied once the layer is imported, before it is drawn (ApplyWaitingColours)
+			if (!m_waitingTypeColours.TryGetValue(a_layerId, out List<JObject> waiting))
+			{
+				waiting = new List<JObject>();
+				m_waitingTypeColours[a_layerId] = waiting;
+			}
+			waiting.Add(fieldsByType);
+			return;
+		}
+
+		ApplyTypeColourFields(layer, fieldsByType);
+		ImportedConfigRoot.Instance.RedisplayLayer(layer);
+	}
+
+	//Runs as each layer is imported on this machine, before its display methods draw it
+	private void ApplyWaitingColours(ALayer a_layer)
+	{
+		if (!m_waitingTypeColours.TryGetValue(a_layer.LayerId, out List<JObject> waiting))
+		{
+			return;
+		}
+		m_waitingTypeColours.Remove(a_layer.LayerId);
+		foreach (JObject fieldsByType in waiting)
+		{
+			ApplyTypeColourFields(a_layer, fieldsByType);
+		}
+	}
+
+	private static void ApplyTypeColourFields(ALayer a_layer, JObject a_fieldsByType)
+	{
+		if (a_layer.types == null)
+		{
+			return;
+		}
+		foreach (JProperty type in a_fieldsByType.Properties())
+		{
+			int typeIndex = int.Parse(type.Name);
+			if (typeIndex < a_layer.types.Length)
+			{
+				LayerTypeColour.ApplyFields(a_layer.types[typeIndex], (JObject)type.Value);
+			}
+		}
+	}
+
+	private static JObject ParseFieldsByType(string a_json)
+	{
+		JObject fieldsByType;
+		try
+		{
+			fieldsByType = JObject.Parse(a_json);
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+		if (!LayerTypeColour.IsFieldsByType(fieldsByType))
+		{
+			return null;
+		}
+		return fieldsByType;
+	}
+
+	private static VectorLayer LoadedVectorLayer(int a_layerId)
+	{
+		if (LayerManager.Instance == null)
+		{
+			return null;
+		}
+		foreach (ALayer layer in LayerManager.Instance.AllLayers)
+		{
+			if (layer.LayerId == a_layerId)
+			{
+				return layer as VectorLayer;
+			}
+		}
+		return null;
 	}
 
 #if UNITY_EDITOR
@@ -385,6 +624,33 @@ public class WorldManager : NetworkBehaviour
 		ImportedConfigRoot.Instance.Initialise(a_dataset.Config, ParseDisplayMethodConfig());
 	}
 
+	//Adds uploaded layers to the session on the main thread, once the database write is done
+	private void Update()
+	{
+		if (!IsServer || m_gisHttpServer == null)
+		{
+			return;
+		}
+		bool importDone = ImportedConfigRoot.Instance != null && ImportedConfigRoot.Instance.ImportComplete;
+		if (!importDone)
+		{
+			return;
+		}
+
+		while (m_gisHttpServer.StoredUploads.TryDequeue(out int layerId))
+		{
+			if (!m_gisHttpServer.TryGetManifest(layerId, out Newtonsoft.Json.Linq.JObject manifest))
+			{
+				Debug.LogError($"[WorldManager] Uploaded layer {layerId} is not in the database");
+				continue;
+			}
+
+			VectorLayer layer = LayerManifestReader.BuildVectorLayer(manifest);
+			Debug.Log($"[WorldManager] Adding uploaded layer {layerId} ({layer.name}) to the session");
+			AddLayerToSession(layer, LayerKind.Vector);
+		}
+	}
+
 	public override void OnNetworkDespawn()
 	{
 		base.OnNetworkDespawn();
@@ -392,6 +658,12 @@ public class WorldManager : NetworkBehaviour
 		m_clientLayerLoader = null;
 		SessionManager.Instance.SetWorldManager(null);
 		m_gameMasterWorldScale.OnValueChanged -= OnWorldScaleValueChanged;
+		if (ImportedConfigRoot.Instance != null)
+		{
+			ImportedConfigRoot.Instance.m_onLayerImported -= ApplyWaitingColours;
+		}
+		m_waitingTypeColours.Clear();
+		m_startTypeColours.Clear();
 		SessionManager.Instance.SessionFSM.OnStateEnter -= OnSessionStateEntered;
 		m_gisHttpServer?.Stop();
 		m_gisHttpServer = null;
