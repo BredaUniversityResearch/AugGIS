@@ -10,8 +10,9 @@ using SQLite;
 namespace MSP.Scripts.GisData
 {
 	/// <summary>
-	/// Entry point for storing uploaded layers in gisdata.db. Uploads are serialised:
-	/// the first holds the write lock until it is committed or disposed, later ones wait
+	/// Entry point for storing uploaded layers in gisdata.db, and for changing a stored layer's
+	/// type colours. Writes are serialised: an upload holds the write lock until it is
+	/// committed or disposed, later writes wait
 	/// (needed so two uploads cannot pick the same layer id, and because SQLite allows a
 	/// single writer anyway). Thread-safe, used from handler threads.
 	/// </summary>
@@ -43,6 +44,104 @@ namespace MSP.Scripts.GisData
 				throw;
 			}
 		}
+
+		/// <summary>
+		/// Changes the colour the given types of a layer show, in the layers table (LayerTypeColour.Set). Waits
+		/// for an upload in progress to finish first, since SQLite has one writer at a time. Returns null when the
+		/// layer or one of the types is not in the database, and then changes nothing.
+		/// </summary>
+		public async Task<TypeColourChange> ChangeTypeColoursAsync(int a_layerId, int[] a_typeIndices, string a_colour)
+		{
+			await m_writeLock.WaitAsync();
+			try
+			{
+				return await Task.Run(() => WriteTypeColours(a_layerId, a_typeIndices, a_colour, null));
+			}
+			finally
+			{
+				m_writeLock.Release();
+			}
+		}
+
+		/// <summary>
+		/// Sets the colour fields of some types of a layer exactly (LayerTypeColour.ApplyFields), to put earlier
+		/// colours back. a_fieldsByType is keyed by type index. Returns null like ChangeTypeColoursAsync.
+		/// </summary>
+		public async Task<TypeColourChange> SetTypeFieldsAsync(int a_layerId, JObject a_fieldsByType)
+		{
+			List<int> typeIndices = new List<int>();
+			foreach (JProperty type in a_fieldsByType.Properties())
+			{
+				typeIndices.Add(int.Parse(type.Name));
+			}
+
+			await m_writeLock.WaitAsync();
+			try
+			{
+				return await Task.Run(() => WriteTypeColours(a_layerId, typeIndices.ToArray(), null, a_fieldsByType));
+			}
+			finally
+			{
+				m_writeLock.Release();
+			}
+		}
+
+		//The new colours come from a_fieldsByType when it is given, otherwise from a_colour
+		private TypeColourChange WriteTypeColours(int a_layerId, int[] a_typeIndices, string a_colour, JObject a_fieldsByType)
+		{
+			using (SQLiteConnection connection = new SQLiteConnection(m_databasePath, SQLiteOpenFlags.ReadWrite))
+			{
+				connection.BusyTimeout = TimeSpan.FromSeconds(30);
+
+				LayerRow layerRow = connection.Find<LayerRow>(a_layerId);
+				if (layerRow == null || layerRow.TypesJson == null)
+				{
+					return null;
+				}
+
+				JArray types = JArray.Parse(layerRow.TypesJson);
+				foreach (int typeIndex in a_typeIndices)
+				{
+					bool knownType = typeIndex >= 0 && typeIndex < types.Count && types[typeIndex] is JObject;
+					if (!knownType)
+					{
+						return null;
+					}
+				}
+
+				TypeColourChange change = new TypeColourChange();
+				foreach (int typeIndex in a_typeIndices)
+				{
+					JObject type = (JObject)types[typeIndex];
+					string key = typeIndex.ToString();
+					change.Before[key] = LayerTypeColour.Fields(type);
+
+					if (a_fieldsByType != null)
+					{
+						LayerTypeColour.ApplyFields(type, (JObject)a_fieldsByType[key]);
+					}
+					else
+					{
+						LayerTypeColour.Set(type, a_colour);
+					}
+					change.After[key] = LayerTypeColour.Fields(type);
+				}
+
+				layerRow.TypesJson = types.ToString(Formatting.None);
+				connection.Update(layerRow);
+				return change;
+			}
+		}
+	}
+
+	/// <summary>
+	/// The colour fields (LayerTypeColour.Fields) of the types one colour write touched, before and after,
+	/// keyed by type index as text: {"3": {"polygonColor": "#FF040033", ...}}.
+	/// </summary>
+	public class TypeColourChange
+	{
+		public JObject Before = new JObject();
+		public JObject After = new JObject();
 	}
 
 	/// <summary>

@@ -8,6 +8,7 @@ public static class VoiceWords
 	public const string ACTION_SHOW = "show";
 	public const string ACTION_HIDE = "hide";
 	public const string ACTION_TOGGLE = "toggle";
+	public const string ACTION_COLOUR = "colour";
 
 	public const string KIND_CONFIRM = "confirm";
 
@@ -38,12 +39,20 @@ public enum EVoiceChat
 	Private
 }
 
-/// <summary>One change to layers on the map: show, hide or toggle, and the layers it applies to.</summary>
+/// <summary>One change to layers on the map: show, hide, toggle or colour, and the layers it applies to.</summary>
 [Serializable]
 public class VoiceOperation
 {
 	public string action;
 	public List<string> layers = new List<string>();
+
+	// Only for colour: the layer's types to change, the colour as "#RRGGBB" or "#RRGGBBAA", and the word it was said as.
+	public List<string> types = new List<string>();
+	public string colour;
+	public string name;
+	// Only for an undo of a colour: each colour field exactly as it was ("polygonColor" -> "#85E2EC33"), null for a
+	// field the types did not have. When given, it is used instead of colour.
+	public Dictionary<string, string> fields;
 
 	public override string ToString()
 	{
@@ -98,8 +107,8 @@ public class VoiceSearch
 }
 
 /// <summary>
-/// The outcome of one spoken download. The layer is downloaded on the helper and thrown away there,
-/// so only the counts and the line to show come back, never the layer itself.
+/// The outcome of one spoken download. The helper puts a layer of shapes on the session host's map itself,
+/// so only the counts and the line to show come back, never the layer.
 /// </summary>
 [Serializable]
 public class VoiceDownload

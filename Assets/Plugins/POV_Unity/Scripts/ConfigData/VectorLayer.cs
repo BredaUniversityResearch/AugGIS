@@ -52,6 +52,12 @@ namespace POV_Unity
 			yield break;
 		}
 
+		public override void ClearDisplayMethods()
+		{
+			base.ClearDisplayMethods();
+			m_layerMaterials.Clear();
+		}
+
 		public void RegisterLayerMaterial(Material a_material)
 		{
 			m_layerMaterials.Add(a_material);

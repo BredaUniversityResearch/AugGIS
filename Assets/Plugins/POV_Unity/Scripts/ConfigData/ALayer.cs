@@ -109,6 +109,25 @@ namespace POV_Unity
 			m_displayMethodRenderData.Add(displayMethodRenderData);
 		}
 
+		/// <summary>
+		/// Removes everything the display methods drew for this layer, so ImportedConfigRoot.RedisplayLayer can
+		/// draw it again. The layer's data and its root stay as they are.
+		/// </summary>
+		public virtual void ClearDisplayMethods()
+		{
+			foreach (GameObject displayMethodRoot in m_displayMethodRoots)
+			{
+				//Destroy only happens at the end of the frame, and a new display method root is placed by its
+				//sibling index, so the old one is hidden and taken out of the layer first
+				displayMethodRoot.SetActive(false);
+				displayMethodRoot.transform.SetParent(null, false);
+				UnityEngine.Object.Destroy(displayMethodRoot);
+			}
+			m_displayMethods.Clear();
+			m_displayMethodRoots.Clear();
+			m_displayMethodRenderData.Clear();
+		}
+
 		protected abstract IEnumerator LoadData(Action a_completeCallback);
 
 		public void SetVisualizationMode(LayerVisualizationMode a_mode)

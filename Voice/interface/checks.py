@@ -4,7 +4,7 @@ The model is asked for one line of JSON in words. Nothing forces it to keep to t
 name only layers that exist, so every answer goes through here first:
 
     parse_step        is the reply one of the steps at all?
-    valid_operations  show, hide and toggle only, and only on layers that are on the map
+    valid_operations  show, hide, toggle and colour only, and only on layers (and types) that are on the map
     valid_picks       only layers that a search in this conversation really returned
     valid_download    the same for the one layer a download names, or a layer a measure names
 
@@ -16,13 +16,38 @@ These functions take and return plain values and call nothing, so they can be te
 import json
 import math
 import re
+import unicodedata
 
 LAYER_ACTIONS = ("show", "hide", "toggle")
+COLOUR_ACTION = "colour"
 MAX_PICKS = 10
+
+# The colours a colour operation may name, as the code the headset writes into the layer's types. The first seven
+# are the pen's palette (PenColorPalette on the drawing branch), so "red" by voice is the pen's red.
+COLOURS = {
+    "red": "#FF0400",
+    "green": "#3AFF00",
+    "blue": "#1300FF",
+    "black": "#0A0A0A",
+    "magenta": "#FF00FA",
+    "yellow": "#FFFE02",
+    "white": "#FFFFFF",
+    "orange": "#FF8000",
+    "purple": "#8000FF",
+    "cyan": "#00FFFF",
+    "grey": "#808080",
+}
+# Other words people use for those colours.
+COLOUR_WORDS = {"gray": "grey", "pink": "magenta", "violet": "purple", "turquoise": "cyan"}
+# A colour code: an undo puts back the exact colour a type had, which need not be one of the names.
+HEX_COLOUR = re.compile(r"#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?")
+# The fields a layer type keeps its colours in (LayerTypeColour on the headset). A type may have different colours
+# in them, such as a fill and a darker outline, so an undo puts back each field.
+COLOUR_FIELDS = ("polygonColor", "lineColor", "pointColor", "colour")
 
 # The questions the search service's /measure answers, and the ones that need a second layer.
 MEASURE_OPS = ("area", "length", "count", "overlap", "distance", "inside", "against", "compare", "fields", "stats",
-               "pairs", "describe", "shape", "top", "count_in")
+               "pairs", "describe", "shape", "top", "count_in", "where", "share", "list")
 TWO_LAYER_OPS = ("overlap", "distance", "inside", "compare", "pairs", "count_in")
 # The most answers an ask step may offer the user.
 MAX_CHOICES = 6
@@ -57,6 +82,11 @@ def read_json(text: str):
         return json.loads(text, strict=False)
     except ValueError:
         pass
+    # The model also sometimes adds a brace or a status line after a complete object ({...}}): the first
+    # whole object is the step, and what follows it is dropped.
+    first = first_object(text)
+    if first is not None:
+        return first
     if not text.startswith("{{"):
         return None
     single = text.replace("{{", "{").replace("}}", "}")
@@ -64,6 +94,18 @@ def read_json(text: str):
         return json.loads(single, strict=False)
     except ValueError:
         return None
+
+
+def first_object(text: str):
+    """The first complete JSON object at the start of text, ignoring anything after it; None when there is none."""
+    decoder = json.JSONDecoder(strict=False)
+    try:
+        value, _ = decoder.raw_decode(text.lstrip())
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    return value
 
 
 def reply_text(step: dict) -> str:
@@ -224,7 +266,7 @@ def parse_step(reply: str) -> dict | None:
     return None
 
 
-def valid_operations(raw_operations: list, map_layers: list[str]) -> list[dict]:
+def valid_operations(raw_operations: list, map_layers: list[str], layer_types: dict | None = None) -> list[dict]:
     """Keep the operations that name a real action and at least one layer on the map.
 
     A name is matched without regard to capitals or spaces around it, and returned in the
@@ -234,9 +276,13 @@ def valid_operations(raw_operations: list, map_layers: list[str]) -> list[dict]:
     Args:
         raw_operations: The "operations" list as the model wrote it.
         map_layers: The names of the layers in the caller's session.
+        layer_types: Each layer's type names, {"Wind Farms": ["Planned", "Built"]}, as the headset sent them.
+            A colour operation needs them; without them it is dropped.
 
     Returns:
-        [{"action": "hide", "layers": ["Bathymetry"]}, ...], possibly empty.
+        [{"action": "hide", "layers": ["Bathymetry"]}, ...], possibly empty. A colour operation comes out as one
+        per layer: {"action": "colour", "layers": ["Wind Farms"], "types": ["Planned"], "colour": "#FF0400",
+        "name": "red"}.
     """
     spelling = {}
     for name in map_layers:
@@ -247,7 +293,10 @@ def valid_operations(raw_operations: list, map_layers: list[str]) -> list[dict]:
         if not isinstance(raw, dict):
             continue
         action = raw.get("action")
-        if not isinstance(action, str) or action.lower() not in LAYER_ACTIONS:
+        if not isinstance(action, str):
+            continue
+        action = action.lower()
+        if action not in LAYER_ACTIONS and action != COLOUR_ACTION:
             continue
         raw_layers = raw.get("layers")
         if not isinstance(raw_layers, list):
@@ -261,9 +310,99 @@ def valid_operations(raw_operations: list, map_layers: list[str]) -> list[dict]:
             if on_map is not None and on_map not in layers:
                 layers.append(on_map)
 
-        if layers:
-            operations.append({"action": action.lower(), "layers": layers})
+        if not layers:
+            continue
+        if action == COLOUR_ACTION:
+            operations.extend(valid_colourings(raw, layers, layer_types))
+        else:
+            operations.append({"action": action, "layers": layers})
     return operations
+
+
+def colour_value(raw) -> tuple[str, str] | None:
+    """The colour a colour operation names, as (code, name): ("#FF0400", "red") for a listed name or another word
+    for one, the code twice for a "#RRGGBB" or "#RRGGBBAA" code, or None for anything else."""
+    if not isinstance(raw, str):
+        return None
+    word = raw.strip().lower()
+    if word in COLOUR_WORDS:
+        word = COLOUR_WORDS[word]
+    if word in COLOURS:
+        return COLOURS[word], word
+    code = raw.strip().upper()
+    if HEX_COLOUR.fullmatch(code):
+        return code, code
+    return None
+
+
+def valid_colourings(raw: dict, layers: list[str], layer_types: dict | None) -> list[dict]:
+    """One checked colour operation per layer, for the layer's types that the operation names.
+
+    No types named means every type of the layer. A type is matched like a layer name, and one the layer does not
+    have is left out; a layer left with no type is dropped. An operation given as a code may carry the "name" to
+    say it by ("its earlier colour" for an undo).
+    """
+    colour = colour_value(raw.get("colour"))
+    if colour is None:
+        return []
+    code, name = colour
+    given_name = raw.get("name")
+    is_code = name == code
+    if is_code and isinstance(given_name, str) and given_name.strip():
+        name = given_name.strip()
+
+    raw_types = raw.get("types")
+    if not isinstance(raw_types, list):
+        raw_types = []
+
+    fields = valid_fields(raw.get("fields"))
+
+    operations = []
+    for layer in layers:
+        known = []
+        if layer_types is not None:
+            known = layer_types.get(layer, [])
+        types = matched_types(raw_types, known)
+        if not types:
+            continue
+        operation = {"action": COLOUR_ACTION, "layers": [layer], "types": types, "colour": code, "name": name}
+        if fields is not None:
+            operation["fields"] = fields
+        operations.append(operation)
+    return operations
+
+
+def valid_fields(raw) -> dict | None:
+    """A type's colour fields as an undo carries them, {"polygonColor": "#85E2EC33", "lineColor": None}: only the
+    known fields, each a colour code or None (the type did not have it). None when raw is not such a dict."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+    fields = {}
+    for field, value in raw.items():
+        if field not in COLOUR_FIELDS:
+            return None
+        is_code = isinstance(value, str) and HEX_COLOUR.fullmatch(value) is not None
+        if value is not None and not is_code:
+            return None
+        fields[field] = value
+    return fields
+
+
+def matched_types(raw_types: list, known: list[str]) -> list[str]:
+    """The layer's types that raw_types names, in the layer's own spelling, or all of them when it names none."""
+    if not raw_types:
+        return list(known)
+    spelling = {}
+    for name in known:
+        spelling[name.strip().lower()] = name
+    types = []
+    for raw in raw_types:
+        if not isinstance(raw, str):
+            continue
+        found = spelling.get(raw.strip().lower())
+        if found is not None and found not in types:
+            types.append(found)
+    return types
 
 
 def valid_picks(raw_ids: list, found_ids: list[str]) -> list[str]:
@@ -364,3 +503,152 @@ def is_list_echo(transcript: str, expected: list[str]) -> bool:
             if count >= MIN_NAMES_IN_ECHO and recited == spoken:
                 return True
     return False
+
+
+# Whisper's prompt. A long one (the whole map's names, made layers included, ~1,500 characters) put Whisper into
+# repetition loops on the headset: "Undo that" 60 times, one sentence said 4 times over. So the prompt is a short
+# list of the words Whisper gets wrong: the map's layers by their core name, then the fixed vocabulary.
+MAX_PROMPT_CHARS = 300
+# A trailing "(EMODnet)", "(Polygons)", "(computed)" or "(2)" says where a layer came from, not what is said.
+TRAILING_BRACKETS = re.compile(r"\s*\([^()]*\)\s*$")
+
+
+def core_name(name: str) -> str:
+    """A layer name without its trailing brackets: "Wind Farms (Polygons) (EMODnet)" -> "Wind Farms"."""
+    core = name.strip()
+    while True:
+        shorter = TRAILING_BRACKETS.sub("", core)
+        if shorter == core or not shorter:
+            return core
+        core = shorter
+
+
+def whisper_words(map_layers: list[str], vocabulary: list[str]) -> list[str]:
+    """The words handed to Whisper as its prompt: each once, made layers left out, at most MAX_PROMPT_CHARS.
+
+    A made layer's name is a sentence about other layers ("500 m around Military Areas (computed)"); its words are
+    already in the list through the layers it was made from.
+    """
+    words = []
+    seen = set()
+    length = 0
+    for name in map_layers + vocabulary:
+        if name.strip().endswith("(computed)"):
+            continue
+        core = core_name(name)
+        if not core or core.lower() in seen:
+            continue
+        added_length = len(core) + 2
+        if length + added_length > MAX_PROMPT_CHARS:
+            continue
+        seen.add(core.lower())
+        words.append(core)
+        length += added_length
+    return words
+
+
+# Characters kept in a transcript: Latin letters and common punctuation. Whisper looping sometimes drifts into
+# another script halfway through a word ("Toge했어"), which the panel's font draws as boxes.
+EXTRA_KEPT = "’‘“”–—°²³€£"
+# A phrase said this many times or more, not back to back, means Whisper looped and rewrote the sentence each
+# time ("Dissolve the military areas ..., Dissolve the military areas ..."). A judgement from the headset logs.
+MIN_LOOPS = 3
+LOOP_KEY_WORDS = 3
+
+
+def is_kept_character(character: str) -> bool:
+    if character.isascii():
+        return character.isprintable()
+    if character in EXTRA_KEPT:
+        return True
+    return character.isalpha() and unicodedata.name(character, "").startswith("LATIN")
+
+
+def plain_words(words: list[str]) -> list[str]:
+    """The words lower-cased and without punctuation, for comparing."""
+    plain = []
+    for word in words:
+        plain.append(re.sub(r"[^\w]", "", word.lower()))
+    return plain
+
+
+def without_word_runs(words: list[str]) -> list[str]:
+    """The words with one word said 3 or more times in a row kept once; a word said twice stays."""
+    plain = plain_words(words)
+    kept = []
+    start = 0
+    while start < len(words):
+        end = start
+        while end + 1 < len(words) and plain[end + 1] == plain[start]:
+            end += 1
+        run_length = end - start + 1
+        if run_length >= 3:
+            kept.append(words[end])
+        else:
+            kept.extend(words[start:end + 1])
+        start = end + 1
+    return kept
+
+
+def without_repeats(words: list[str]) -> list[str]:
+    """The words with any run of 2 or more words said again straight after itself kept once:
+    "undo that undo that undo that" -> "undo that". A single word is collapsed only when it comes 3 or more
+    times in a row, because "no, no" is speech."""
+    words = without_word_runs(words)
+    changed = True
+    while changed:
+        changed = False
+        plain = plain_words(words)
+        for size in range(len(words) // 2, 1, -1):
+            for start in range(0, len(words) - 2 * size + 1):
+                first = plain[start:start + size]
+                second = plain[start + size:start + 2 * size]
+                if first != second:
+                    continue
+                words = words[:start + size] + words[start + 2 * size:]
+                changed = True
+                break
+            if changed:
+                break
+    return words
+
+
+def last_loop(words: list[str]) -> list[str]:
+    """When a 3-word phrase starts MIN_LOOPS or more times, only the last time, up to the end of its sentence:
+    Whisper's last go at a looped sentence is the one it finished."""
+    plain = plain_words(words)
+    starts = {}
+    for index in range(len(words) - LOOP_KEY_WORDS + 1):
+        key = " ".join(plain[index:index + LOOP_KEY_WORDS])
+        if key not in starts:
+            starts[key] = []
+        starts[key].append(index)
+    last_start = None
+    for found in starts.values():
+        if len(found) >= MIN_LOOPS:
+            if last_start is None or found[0] < last_start[0]:
+                last_start = found
+    if last_start is None:
+        return words
+    kept = []
+    for word in words[last_start[-1]:]:
+        kept.append(word)
+        if word.endswith((".", "?", "!")):
+            break
+    return kept
+
+
+def clean_transcript(text: str) -> str:
+    """Whisper's text made fit to act on: characters the panel cannot draw dropped, a phrase repeated back to back
+    kept once, a looped sentence cut to its last go, and the spaces tidied."""
+    kept = []
+    for character in text:
+        if is_kept_character(character):
+            kept.append(character)
+    words = "".join(kept).split()
+    words = without_repeats(words)
+    words = last_loop(words)
+    cleaned = " ".join(words).strip()
+    # A repeat that ended mid-sentence can leave the punctuation of the copy that was dropped: "that,".
+    cleaned = re.sub(r"[,;:\s]+$", "", cleaned)
+    return cleaned

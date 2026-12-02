@@ -107,6 +107,7 @@ namespace POV_Unity
 			m_importConfigRoot.m_onDMAddedToLayer += OnDMAddedToLayer;
 			m_importConfigRoot.m_onImportComplete += OnConfigImportComplete;
 			m_importConfigRoot.m_onLayerAdded += OnLayerAddedAfterImport;
+			m_importConfigRoot.m_onLayerRedisplayed += OnLayerRedisplayed;
 
 			m_worldPoseData.ScaleChanged += OnWorldScaleChanged;
 		}
@@ -320,6 +321,18 @@ namespace POV_Unity
 
 			//Display methods of the initial layers get the world scale when it changes;
 			//a layer added later has to be brought up to date once
+			a_layer.OnWorldScaleChanged(m_worldPoseData.Scale);
+		}
+
+		//A layer drawn again has new display method objects, which start out shown, at the base height and
+		//at the default scale; bring them in line with the layer's current state
+		void OnLayerRedisplayed(ALayer a_layer)
+		{
+			if (TryGetLayerData(a_layer.LayerId, out LayerInstanceData data))
+			{
+				a_layer.SetVisualizationMode(data.m_visualizationMode);
+			}
+			UpdateLayerVerticalStep(a_layer.LayerId);
 			a_layer.OnWorldScaleChanged(m_worldPoseData.Scale);
 		}
 

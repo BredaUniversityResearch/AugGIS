@@ -1,12 +1,15 @@
 using System;
 using System.Collections.Generic;
+using MSP.Scripts.GisData;
+using Newtonsoft.Json.Linq;
 using POV_Unity;
 using UnityEngine;
 
 /// <summary>
 /// Applies the operations the interface returned to the session's layers, through the same
 /// server RPC the layer menu uses, and describes what it did for the voice panel.
-/// The actions are the ones the interface allows: show, hide and toggle.
+/// The actions are the ones the interface allows: show, hide, toggle, and colour, which the
+/// host stores in the database before every headset draws the layer again.
 /// </summary>
 public static class VoiceLayerCommands
 {
@@ -124,6 +127,8 @@ public static class VoiceLayerCommands
 				return $"hidden: {NameList(named)}";
 			case VoiceWords.ACTION_TOGGLE:
 				return ApplyToggle(named);
+			case VoiceWords.ACTION_COLOUR:
+				return ApplyColour(a_operation, named);
 		}
 
 		Debug.LogWarning($"[Voice] Unknown action '{a_operation.action}', ignored.");
@@ -161,6 +166,126 @@ public static class VoiceLayerCommands
 		return string.Join("\n", parts);
 	}
 
+	// The host stores the colour and then every headset draws the layer again, so the line says what was asked for.
+	private static string ApplyColour(VoiceOperation a_operation, List<ALayer> a_named)
+	{
+		WorldManager worldManager = null;
+		if (SessionManager.Instance != null)
+		{
+			worldManager = SessionManager.Instance.WorldManager;
+		}
+		if (worldManager == null)
+		{
+			return "no session, no colour changed";
+		}
+
+		List<string> lines = new List<string>();
+		foreach (ALayer layer in a_named)
+		{
+			int[] typeIndices = TypeIndices(layer, a_operation.types);
+			if (typeIndices.Length == 0)
+			{
+				Debug.LogWarning($"[Voice] Layer '{DisplayName(layer)}' has none of the types '{a_operation}' names, ignored.");
+				continue;
+			}
+			bool hasExactFields = a_operation.fields != null && a_operation.fields.Count > 0;
+			if (hasExactFields)
+			{
+				worldManager.SetTypeColourFields(layer.LayerId, FieldsByType(typeIndices, a_operation.fields));
+			}
+			else
+			{
+				worldManager.ChangeTypeColours(layer.LayerId, typeIndices, a_operation.colour);
+			}
+
+			string typeList = string.Join(", ", a_operation.types);
+			lines.Add($"coloured: {DisplayName(layer)} ({typeList}) {a_operation.name}");
+		}
+
+		if (lines.Count == 0)
+		{
+			return null;
+		}
+		return string.Join("\n", lines);
+	}
+
+	// The same colour fields for each of the types, as WorldManager.SetTypeColourFields takes them; a null field is removed.
+	private static string FieldsByType(int[] a_typeIndices, Dictionary<string, string> a_fields)
+	{
+		JObject fields = new JObject();
+		foreach (KeyValuePair<string, string> field in a_fields)
+		{
+			if (field.Value == null)
+			{
+				fields[field.Key] = JValue.CreateNull();
+			}
+			else
+			{
+				fields[field.Key] = field.Value;
+			}
+		}
+
+		JObject fieldsByType = new JObject();
+		foreach (int typeIndex in a_typeIndices)
+		{
+			fieldsByType[typeIndex.ToString()] = fields.DeepClone();
+		}
+		return fieldsByType.ToString(Newtonsoft.Json.Formatting.None);
+	}
+
+	// The positions in the layer's types of the type names given, matched without case like layer names.
+	private static int[] TypeIndices(ALayer a_layer, List<string> a_typeNames)
+	{
+		List<int> indices = new List<int>();
+		if (a_layer.types == null)
+		{
+			return indices.ToArray();
+		}
+
+		for (int i = 0; i < a_layer.types.Length; i++)
+		{
+			string typeName = a_layer.types[i].Value<string>("name");
+			foreach (string wanted in a_typeNames)
+			{
+				bool matches = string.Equals(typeName, wanted, StringComparison.OrdinalIgnoreCase);
+				if (matches && !indices.Contains(i))
+				{
+					indices.Add(i);
+				}
+			}
+		}
+		return indices.ToArray();
+	}
+
+	/// <summary>
+	/// Each type of the layer with the colour it shows now, [{"name": "Planned", "colour": "#FF0400"}, ...], sent with
+	/// each sentence so the interface can name the types and undo a colour change.
+	/// </summary>
+	public static JArray TypesWithColours(ALayer a_layer)
+	{
+		JArray types = new JArray();
+		if (a_layer.types == null)
+		{
+			return types;
+		}
+
+		foreach (JObject type in a_layer.types)
+		{
+			string typeName = type.Value<string>("name");
+			if (string.IsNullOrEmpty(typeName))
+			{
+				continue;
+			}
+			JObject entry = new JObject();
+			entry["name"] = typeName;
+			entry["colour"] = LayerTypeColour.Current(type);
+			// Every colour field as it is, so an undo can put a type with different fill and line colours back exactly
+			entry["fields"] = LayerTypeColour.Fields(type);
+			types.Add(entry);
+		}
+		return types;
+	}
+
 	// The interface only returns names it was sent, but a name is matched without case so a model
 	// that recapitalises one does not silently drop the command. Two layers sharing a short name
 	// both match, which is what a speaker naming that short name means.
@@ -184,7 +309,8 @@ public static class VoiceLayerCommands
 
 	/// <summary>
 	/// Puts every layer in <paramref name="a_layers"/> back as the session started it: the config's
-	/// starting layers on, the rest off (LayerManager.OnLayerImported). Only layers whose state differs
+	/// starting layers on, the rest off (LayerManager.OnLayerImported), and every type colour changed
+	/// since then back to its start colour (the host remembers those). Only layers whose state differs
 	/// are sent. Returns one line for the panel.
 	/// </summary>
 	public static string ResetToSessionStart(List<ALayer> a_layers)
@@ -192,6 +318,11 @@ public static class VoiceLayerCommands
 		if (LayerManager.Instance == null || !LayerManager.Instance.IsSpawned)
 		{
 			return "no session, the map was not reset";
+		}
+
+		if (SessionManager.Instance != null && SessionManager.Instance.WorldManager != null)
+		{
+			SessionManager.Instance.WorldManager.ResetTypeColours();
 		}
 
 		ImportedConfigRoot config = ImportedConfigRoot.Instance;
@@ -213,9 +344,11 @@ public static class VoiceLayerCommands
 			}
 		}
 
+		// Only the host knows which colours changed, so this line says what was asked for.
+		string colourLine = "colours: back to how the session started";
 		if (shown.Count == 0 && hidden.Count == 0)
 		{
-			return "the map was already as the session started";
+			return "every layer was already shown or hidden as the session started\n" + colourLine;
 		}
 		List<string> parts = new List<string>();
 		if (shown.Count > 0)
@@ -226,6 +359,7 @@ public static class VoiceLayerCommands
 		{
 			parts.Add($"hidden again: {NameList(hidden)}");
 		}
+		parts.Add(colourLine);
 		return string.Join("\n", parts);
 	}
 
@@ -239,7 +373,7 @@ public static class VoiceLayerCommands
 
 	private static void Set(ALayer a_layer, LayerVisualizationMode a_mode)
 	{
-		LayerManager.Instance.SetLayerVisualizationServerRPC(a_layer.LayerIndex, a_mode);
+		LayerManager.Instance.SetLayerVisualizationServerRPC(a_layer.LayerId, a_mode);
 	}
 
 	/// <summary>
@@ -266,7 +400,7 @@ public static class VoiceLayerCommands
 
 	private static bool IsOff(ALayer a_layer)
 	{
-		LayerInstanceData data = LayerManager.Instance.GetLayerData(a_layer.LayerIndex);
+		LayerInstanceData data = LayerManager.Instance.GetLayerData(a_layer.LayerId);
 		return data.m_visualizationMode == LayerVisualizationMode.Off;
 	}
 

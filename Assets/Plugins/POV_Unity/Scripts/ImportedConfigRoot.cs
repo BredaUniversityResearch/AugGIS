@@ -50,6 +50,8 @@ namespace POV_Unity
 		//Raised once a layer added after the initial import is fully set up
 		//(initialised and all display methods applied)
 		public event Action<ALayer> m_onLayerAdded;
+		//Raised once RedisplayLayer has drawn a layer again
+		public event Action<ALayer> m_onLayerRedisplayed;
 		public event Action<float, string> m_onImportProgress;
 		float m_importProgress;
 		float m_importStepIncrement;
@@ -362,6 +364,33 @@ namespace POV_Unity
 			{
 				StartNextRuntimeLayerAdd();
 			}
+		}
+
+		/// <summary>
+		/// Draws a loaded layer again with every display method, after its types changed (such as the colour a
+		/// type shows). Its data is not loaded again, and the same display methods match it in the same order, so
+		/// the display method indices the session shares stay valid. Raises m_onLayerRedisplayed.
+		/// </summary>
+		public void RedisplayLayer(ALayer a_layer)
+		{
+			if (!m_importComplete)
+			{
+				Debug.LogError("Layers can only be drawn again once the initial import has completed");
+				return;
+			}
+
+			a_layer.ClearDisplayMethods();
+			foreach (ADisplayMethod displayMethod in m_displayMethodConfig.display_methods)
+			{
+				displayMethod.TryDisplayLayer(a_layer);
+			}
+
+			//A runtime layer add that is still loading needs the AssetManager, and destroys it once done
+			if (m_currentRuntimeLayerAdd == null)
+			{
+				DestroyAssetManager();
+			}
+			m_onLayerRedisplayed?.Invoke(a_layer);
 		}
 
 		//The AssetManager is only needed while loading; it is recreated on demand
