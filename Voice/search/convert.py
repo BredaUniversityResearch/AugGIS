@@ -9,8 +9,8 @@ of config.json:
      "data": [{"points": [[x, y], ...], "gaps": [[[x, y], ...]], "types": [0], "metadata": {...}}]}
 
 An AugGIS object is one polygon, one line or one point, so a MultiPolygon of 2 polygons
-becomes 2 objects. An AugGIS layer holds one geometry, so a layer that mixes them gets the
-one most of its shapes have, and the answer names what was left out.
+becomes 2 objects. An AugGIS layer holds one geometry, so a layer that mixes them is split: the
+geometry most of its shapes have is the layer, and each other geometry becomes a layer of its own.
 
 AugGIS cuts polygons and lines to the region itself, so they are kept whole. It does not cut
 points, so a point outside the region is left out here.
@@ -171,24 +171,6 @@ def choose_tag(counts: dict[str, int]) -> str | None:
     return chosen
 
 
-def layer_geometry_sentence(tag: str, counts: dict[str, int]) -> str:
-    """Say which geometry a layer got, and name the shapes of other geometries that were left out.
-
-    "polygons" for a layer of one geometry; for a mixed one "polygons, the geometry most of the
-    layer's shapes have; left out, because an AugGIS layer holds one geometry: 3 points".
-    """
-    sentence = GEOMETRY_WORDS[tag]
-    others = []
-    for other_tag in TAG_ORDER:
-        if other_tag == tag or counts.get(other_tag, 0) == 0:
-            continue
-        others.append(str(counts[other_tag]) + " " + GEOMETRY_WORDS[other_tag])
-    if not others:
-        return sentence
-    return (sentence + ", the geometry most of the layer's shapes have; left out, because an AugGIS layer "
-            + "holds one geometry: " + ", ".join(others))
-
-
 def held_back_sentence(title: str, matched, sent: int) -> str:
     """A sentence when the server has more shapes in the region than it sent, or "" when it sent them all.
 
@@ -236,48 +218,13 @@ def usable_parts(geometry: dict, region: list[float]) -> tuple[list[tuple[list, 
     return kept, left_out
 
 
-def build_entry(title: str, collection: dict, rules: list[dict] | None, region: list[float],
-                source: str = "emodnet", planned: list[dict] | None = None) -> dict:
-    """Turn downloaded shapes and their legend into one AugGIS vector layer entry.
-
-    Args:
-        title: What the layer is called, used for its name.
-        collection: The GeoJSON FeatureCollection from the WFS, in EPSG:3035.
-        rules: The legend's rules, or None when the legend did not load.
-        region: [minx, miny, maxx, maxy] in EPSG:3035.
-        source: "emodnet" or "geoserver", which the name ends with.
-        planned: Types already worked out (a computed layer's classes), used instead of the legend's.
-
-    Returns:
-        {"layer": the entry, "features": shapes downloaded, "objects": objects in the entry,
-         "skipped": shapes of another geometry than the layer's, or points outside the region,
-         "colours": one of the COLOURS_ texts,
-         "colour_sources": per type, where its polygon, line and point colour came from,
-         "geometry": which geometry the layer has, naming the shapes of other geometries left out}
-
-        A layer that mixes geometries gets the one most of its shapes have, as a group does.
-
-    Raises:
-        Refused: When nothing of the layer lies in the region.
-    """
-    features = features_of(collection)
-    counts = shape_counts(features)
-    tag = choose_tag(counts)
-    if tag is None:
-        raise Refused(422, "Nothing from " + title + " lies in this region.")
-
-    if planned is None:
-        planned, outcome = colours.plan_types(title, rules, tag)
-    else:
-        planned = list(planned)
-        outcome = "types given"
-
+def objects_of(features: list[dict], tag: str, planned: list[dict], region: list[float]) -> tuple[list[dict], int]:
+    """The AugGIS objects of the shapes of one geometry, and how many parts were left out (points outside)."""
     data = []
     skipped = 0
     for feature in features:
         geometry = geometry_of(feature)
         if GEOMETRY_TAGS.get(geometry.get("type")) != tag:
-            skipped += 1
             continue
         parts, left_out = usable_parts(geometry, region)
         skipped += left_out
@@ -289,12 +236,91 @@ def build_entry(title: str, collection: dict, rules: list[dict] | None, region: 
 
         for points, gaps in parts:
             data.append({"points": points, "gaps": gaps, "types": [index], "metadata": metadata(properties)})
+    return data, skipped
 
+
+def split_sentence(tag: str, split_off: list[tuple[str, int]]) -> str:
+    """ "polygons" for one geometry; for a mixed layer also what became layers of their own."""
+    sentence = GEOMETRY_WORDS[tag]
+    if not split_off:
+        return sentence
+    parts = []
+    for other_tag, objects in split_off:
+        parts.append(str(objects) + " " + GEOMETRY_WORDS[other_tag])
+    return (sentence + "; the layer mixed geometries, so these became layers of their own, because an AugGIS "
+            + "layer holds one geometry: " + ", ".join(parts))
+
+
+def build_entry(title: str, collection: dict, rules: list[dict] | None, region: list[float],
+                source: str = "emodnet", planned: list[dict] | None = None) -> dict:
+    """Turn downloaded shapes and their legend into AugGIS vector layer entries, one per geometry.
+
+    Args:
+        title: What the layer is called, used for its name.
+        collection: The GeoJSON FeatureCollection from the WFS, in EPSG:3035.
+        rules: The legend's rules, or None when the legend did not load.
+        region: [minx, miny, maxx, maxy] in EPSG:3035.
+        source: "emodnet" or "geoserver", which the name ends with.
+        planned: Types already worked out (a computed layer's classes), used instead of the legend's.
+
+    Returns:
+        {"layer": the entry of the geometry most shapes have, "more_layers": an entry per other geometry the
+         layer mixes in, named "<name> (lines)" and so on, "features": shapes downloaded, "objects": objects in
+         all entries, "skipped": points outside the region and empty shapes,
+         "colours": one of the COLOURS_ texts,
+         "colour_sources": per type of the main entry, where its polygon, line and point colour came from,
+         "geometry": which geometry the layer has, and what was split off}
+
+        A layer that mixes geometries is split, because the session host refuses a mixed layer and an AugGIS
+        layer holds one geometry.
+
+    Raises:
+        Refused: When nothing of the layer lies in the region.
+    """
+    features = features_of(collection)
+    counts = shape_counts(features)
+    tag = choose_tag(counts)
+    if tag is None:
+        raise Refused(422, "Nothing from " + title + " lies in this region.")
+
+    given = planned
+    if given is None:
+        planned, outcome = colours.plan_types(title, rules, tag)
+    else:
+        planned = list(given)
+        outcome = "types given"
+
+    data, skipped = objects_of(features, tag, planned, region)
+    for feature in features:
+        has_known_geometry = GEOMETRY_TAGS.get(geometry_of(feature).get("type")) is not None
+        if not has_known_geometry:
+            skipped += 1
     if not data:
         raise Refused(422, "Nothing from " + title + " lies in this region.")
 
     name = layer_name(title, source)
     layer = {"name": name, "short": name, "tags": [tag], "types": colours.type_entries(planned), "data": data}
-    geometry = layer_geometry_sentence(tag, counts)
-    return {"layer": layer, "features": len(features), "objects": len(data), "skipped": skipped, "colours": outcome,
-            "colour_sources": colours.colour_sources(planned), "geometry": geometry}
+
+    more_layers = []
+    split_off = []
+    objects = len(data)
+    for other_tag in TAG_ORDER:
+        if other_tag == tag or counts.get(other_tag, 0) == 0:
+            continue
+        if given is None:
+            other_planned, _ = colours.plan_types(title, rules, other_tag)
+        else:
+            other_planned = list(given)
+        other_data, other_skipped = objects_of(features, other_tag, other_planned, region)
+        skipped += other_skipped
+        if not other_data:
+            continue
+        other_name = name + " (" + GEOMETRY_WORDS[other_tag] + ")"
+        more_layers.append({"name": other_name, "short": other_name, "tags": [other_tag],
+                            "types": colours.type_entries(other_planned), "data": other_data})
+        split_off.append((other_tag, len(other_data)))
+        objects += len(other_data)
+
+    return {"layer": layer, "more_layers": more_layers, "features": len(features), "objects": objects,
+            "skipped": skipped, "colours": outcome, "colour_sources": colours.colour_sources(planned),
+            "geometry": split_sentence(tag, split_off)}

@@ -35,11 +35,57 @@ PARAM_KEYS = ("field", "compare", "value", "method", "classes", "count", "order"
 
 
 class Named:
-    """A layer's shapes, or a step's result, under the name later steps use for it."""
+    """A layer's shapes, or a step's result, under the name later steps use for it.
 
-    def __init__(self, title: str, shapes: list):
+    short is the title for the layer menu, built from the layers' core names ("Wind Farms", not
+    "Wind Farms (Polygons) (EMODnet)"); sources is how many of the plan's layers went into it.
+    """
+
+    def __init__(self, title: str, shapes: list, short: str = "", sources: int = 1):
         self.title = title
         self.shapes = shapes
+        self.short = short
+        if not short:
+            self.short = geoprocess.core_title(title)
+        self.sources = sources
+
+
+# Ops that put two layers' shapes into one; once they hold 3 or more layers, the short name only counts them.
+JOINING_OPS = ("merge", "combine", "union")
+
+
+def short_title_of(step: dict, made_title: str, named: dict[str, Named]) -> str:
+    """The step's title for the layer menu: its full title with each layer's title swapped for its short one.
+
+    Every operation's title holds its layers' titles word for word ("500 m around <a>"), so swapping them gives
+    "500 m around Military Areas". A merge, union or combine of 3 or more layers is "Merge of 3 layers".
+    """
+    first = named[step["of"]]
+    second = None
+    if step["with"] is not None:
+        second = named[step["with"]]
+    sources = sources_of(step, named)
+    if step["op"] in JOINING_OPS and sources >= 3:
+        return step["op"].capitalize() + " of " + str(sources) + " layers"
+
+    short = made_title
+    # The longer title first, so a title that holds the other one is swapped whole.
+    swaps = [(first.title, first.short)]
+    if second is not None:
+        swaps.append((second.title, second.short))
+        if len(second.title) > len(first.title):
+            swaps.reverse()
+    for title, its_short in swaps:
+        if title:
+            short = short.replace(title, its_short)
+    return short
+
+
+def sources_of(step: dict, named: dict[str, Named]) -> int:
+    sources = named[step["of"]].sources
+    if step["with"] is not None:
+        sources += named[step["with"]].sources
+    return sources
 
 
 def text_of(step: dict, key: str) -> str:
@@ -157,6 +203,45 @@ def run_step(step: dict, named: dict[str, Named], region: list[float]) -> dict:
     return geoprocess.run(step["op"], first.title, first.shapes, b_title, b_shapes, step["distance"], region)
 
 
+def heatmap_under_peaks(steps: list[dict], results: dict[str, dict]) -> dict | None:
+    """When the plan ends in peaks of a heatmap it made itself, that heatmap's result: the peaks alone would
+    leave the heatmap the sentence asked for off the map."""
+    last_step = steps[-1]
+    if last_step["op"] != "peaks":
+        return None
+    for step in steps[:-1]:
+        is_its_heatmap = step["as"] == last_step["of"] and step["op"] == "heatmap"
+        if is_its_heatmap:
+            return results[step["as"]]
+    return None
+
+
+def nearest_lines_layer(step: dict, result: dict, named: dict[str, Named], region: list[float]) -> dict | None:
+    """When the plan ends in nearest, the layer of lines from each shape to its nearest one: the joined shapes
+    sit exactly on the old ones, so without the lines nothing new shows on the table."""
+    if step["op"] != "nearest":
+        return None
+    lines = result.get("lines")
+    if not lines:
+        return None
+    first = named[step["of"]]
+    second = named[step["with"]]
+    title = first.title + " to the nearest of " + second.title
+    short = first.short + " to nearest " + second.short
+    # The menu row has room for about 19 characters before " (lines) (computed)"; drop "nearest" before the target's name.
+    room = geoprocess.MAX_SHORT_CHARS - len(" (lines)" + geoprocess.NAME_SUFFIX)
+    if len(short) > room:
+        short = first.short + " to " + second.short
+    try:
+        built = geoprocess.entry_of(title, lines, region, result.get("planned"), short)
+    except Refused:
+        return None
+    layer = built["layer"]
+    layer["name"] = title + " (lines)" + geoprocess.NAME_SUFFIX
+    layer["short"] = geoprocess.short_name(short, "lines")
+    return layer
+
+
 def compute(steps: list[dict], named: dict[str, Named], region: list[float], wide_region: list[float]) -> dict:
     """Run the steps on downloaded shapes and build the last one's layer entry. Called off the request thread.
 
@@ -168,22 +253,38 @@ def compute(steps: list[dict], named: dict[str, Named], region: list[float], wid
     """
     done = []
     last = None
+    results = {}
+    shorts = {}
     for number, step in enumerate(steps, start=1):
         try:
             last = run_step(step, named, region)
+            results[step["as"]] = last
             passed_on = last
             if wide_region != region:
                 passed_on = run_step(step, named, wide_region)
         except Refused as refused:
             raise Refused(refused.status, "Step " + str(number) + " (" + step["op"] + "): " + refused.message)
-        named[step["as"]] = Named(passed_on["title"], passed_on["shapes"])
+        short = short_title_of(step, passed_on["title"], named)
+        shorts[step["as"]] = short
+        named[step["as"]] = Named(passed_on["title"], passed_on["shapes"], short, sources_of(step, named))
         done.append({"as": step["as"], "op": step["op"], "title": last["title"], "value": last["value"],
                      "unit": last["unit"], "line": last["line"]})
 
-    built = geoprocess.entry_of(last["title"], last["shapes"], region, last.get("planned"))
+    last_short = shorts[steps[-1]["as"]]
+    built = geoprocess.entry_of(last["title"], last["shapes"], region, last.get("planned"), last_short)
+    heatmap = heatmap_under_peaks(steps, results)
+    if heatmap is not None:
+        heatmap_short = shorts[steps[-1]["of"]]
+        heatmap_built = geoprocess.entry_of(heatmap["title"], heatmap["shapes"], region, heatmap.get("planned"),
+                                            heatmap_short)
+        built["more_layers"].insert(0, heatmap_built["layer"])
+        built["more_layers"].extend(heatmap_built["more_layers"])
+    lines_layer = nearest_lines_layer(steps[-1], last, named, region)
+    if lines_layer is not None:
+        built["more_layers"].append(lines_layer)
     return {"kind": "shapes", "title": last["title"], "value": last["value"], "unit": last["unit"],
             "line": last["line"], "details": last["details"], "steps": done,
-            "layer": built["layer"], "objects": built["objects"]}
+            "layer": built["layer"], "more_layers": built["more_layers"], "objects": built["objects"]}
 
 
 async def run_plan(layers: dict[str, dict], steps: list, region: list[float]) -> dict:

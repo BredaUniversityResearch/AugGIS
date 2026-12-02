@@ -48,6 +48,12 @@ MIN_PIECE_M2 = measure.MIN_OVERLAP_KM2 * 1_000_000
 # A made layer has no legend, so it gets one colour that no downloaded layer uses by default.
 MADE_COLOUR = "#F58231"
 NAME_SUFFIX = " (computed)"
+# The longest short name, the one the team's layer menu shows on one row. Longer names ran over the next row.
+MAX_SHORT_CHARS = 40
+# Words a cut short name does not end on: "Peaks of Heatmap…", not "Peaks of Heatmap of…".
+DANGLING_WORDS = ("of", "and", "the", "with", "around", "to", "in", "inside", "outside", "cut", "by", "a")
+# The field a merged shape gets, naming the layer it came from; the merged layer is coloured by it.
+FROM_KEY = "from"
 
 
 def check(op: str, has_b: bool, distance: float | None) -> None:
@@ -179,7 +185,13 @@ def made_shapes(op: str, a_title: str, a_shapes: list[Shape], b_title: str, b_sh
         return one_shape(measure.whole(a_shapes).convex_hull)
 
     if op == "merge":
-        return a_shapes + b_shapes
+        made = []
+        for title, shapes in ((a_title, a_shapes), (b_title, b_shapes)):
+            for one in shapes:
+                properties = dict(one.properties)
+                properties[FROM_KEY] = title
+                made.append(Shape(one.geometry, one.name, properties))
+        return made
 
     if op == "combine":
         measure.same_kind("combine", a_title, a_shapes, b_title, b_shapes)
@@ -470,8 +482,23 @@ def run(op: str, a_title: str, a_shapes: list[Shape], b_title: str, b_shapes: li
 
     value, unit = size_of(made)
     a_on_map = cut_to_region(a_shapes, region)
-    return {"title": made_title(op, a_title, b_title, distance), "shapes": made, "value": value, "unit": unit,
-            "line": made_line(op, a_title, a_on_map, b_title, made, distance), "details": measure.named(made)}
+    result = {"title": made_title(op, a_title, b_title, distance), "shapes": made, "value": value, "unit": unit,
+              "line": made_line(op, a_title, a_on_map, b_title, made, distance), "details": measure.named(made)}
+    if op == "merge":
+        result["planned"] = source_types(FROM_KEY, [a_title, b_title])
+    if op == "combine":
+        result["planned"] = source_types("found in", ["both", a_title, b_title])
+    return result
+
+
+def source_types(key: str, values: list[str]) -> list[dict]:
+    """One colour type per source, so a merged or combined layer shows on the table which shape came from where."""
+    planned = []
+    for index, value in enumerate(values):
+        colour = colours.SPARE_COLOURS[index % len(colours.SPARE_COLOURS)]
+        planned.append({"title": value, "condition": (key, value),
+                        "colours": colours.one_colour(colour, colours.FROM_SPARE)})
+    return planned
 
 
 def data_of(one: Shape) -> dict:
@@ -497,8 +524,40 @@ def collection_of(shapes: list[Shape]) -> dict:
     return {"type": "FeatureCollection", "features": features}
 
 
-def entry_of(title: str, shapes: list[Shape], region: list[float], planned: list[dict] | None = None) -> dict:
-    """The made shapes as one AugGIS vector layer entry, named "<title> (computed)".
+def core_title(title: str) -> str:
+    """A layer's title without its trailing brackets: "Wind Farms (Polygons) (EMODnet)" -> "Wind Farms"."""
+    core = title.strip()
+    while core.endswith(")") and "(" in core:
+        shorter = core[:core.rindex("(")].strip()
+        if not shorter:
+            return core
+        core = shorter
+    return core
+
+
+def short_name(short_title: str, geometry_word: str = "") -> str:
+    """The name the layer menu shows: the short title, cut at a word with "…" so that with its geometry word and
+    " (computed)" it fits in MAX_SHORT_CHARS. The menu row is one line; the full name has the rest."""
+    ending = NAME_SUFFIX
+    if geometry_word:
+        ending = " (" + geometry_word + ")" + NAME_SUFFIX
+    room = MAX_SHORT_CHARS - len(ending)
+    title = short_title.strip()
+    if len(title) <= room:
+        return title + ending
+    words = title[:room].split(" ")
+    if len(words) > 1:
+        # The last word is cut off, or would leave no room for the "…".
+        words = words[:-1]
+    while len(words) > 1 and words[-1].lower() in DANGLING_WORDS:
+        words = words[:-1]
+    return " ".join(words).rstrip(" ,:") + "…" + ending
+
+
+def entry_of(title: str, shapes: list[Shape], region: list[float], planned: list[dict] | None = None,
+             short_title: str = "") -> dict:
+    """The made shapes as one AugGIS vector layer entry, named "<title> (computed)"; its short name, the one the
+    layer menu shows, is short_name(short_title), or of the title when no short title is given.
 
     planned gives one colour per class or value (dataprocess.py); without it the layer has one colour.
 
@@ -510,16 +569,22 @@ def entry_of(title: str, shapes: list[Shape], region: list[float], planned: list
     """
     if planned is not None:
         built = convert.build_entry(title, collection_of(shapes), None, region, planned=planned)
-        built["layer"]["name"] = title + NAME_SUFFIX
-        built["layer"]["short"] = title + NAME_SUFFIX
         built["colours"] = "one colour per class, the layer was computed"
-        return built
-
-    built = convert.build_entry(title, collection_of(shapes), None, region)
-    one_type = colours.whole_layer(title, colours.one_colour(MADE_COLOUR, colours.FROM_SPARE))
+    else:
+        built = convert.build_entry(title, collection_of(shapes), None, region)
+        one_type = colours.whole_layer(title, colours.one_colour(MADE_COLOUR, colours.FROM_SPARE))
+        built["layer"]["types"] = colours.type_entries(one_type)
+        for extra in built["more_layers"]:
+            extra["types"] = colours.type_entries(one_type)
+        built["colours"] = "one colour, the layer was computed"
+        built["colour_sources"] = colours.colour_sources(one_type)
+    if not short_title:
+        short_title = title
     built["layer"]["name"] = title + NAME_SUFFIX
-    built["layer"]["short"] = title + NAME_SUFFIX
-    built["layer"]["types"] = colours.type_entries(one_type)
-    built["colours"] = "one colour, the layer was computed"
-    built["colour_sources"] = colours.colour_sources(one_type)
+    built["layer"]["short"] = short_name(short_title)
+    # A result that mixes geometries (a merge of areas and lines) comes split: "<title> (lines) (computed)".
+    for extra in built["more_layers"]:
+        geometry_word = convert.GEOMETRY_WORDS[extra["tags"][0]]
+        extra["name"] = title + " (" + geometry_word + ")" + NAME_SUFFIX
+        extra["short"] = short_name(short_title, geometry_word)
     return built

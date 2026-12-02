@@ -52,12 +52,20 @@ SERVER_WORDS = {"emodnet": "EMODnet", "geoserver": "team GeoServer"}
 class Shape:
     """One feature of a layer, cut to the region: its geometry, the name it has, if any, and its attributes."""
 
-    def __init__(self, geometry, name: str, properties: dict | None = None):
+    def __init__(self, geometry, name: str, properties: dict | None = None, full=None):
         self.geometry = geometry
         self.name = name
+        # The shape as the server sent it, before the cut; the same as geometry when it lies wholly inside.
+        self.full = geometry
+        if full is not None:
+            self.full = full
         self.properties = {}
         if properties is not None:
             self.properties = properties
+
+
+# What data puts in a name field when a shape has no name; these count as no name, so answers never list "n/a".
+NO_NAME_WORDS = ("n/a", "na", "none", "null", "unknown", "-", "?")
 
 
 def name_of(properties: dict | None) -> str:
@@ -65,8 +73,11 @@ def name_of(properties: dict | None) -> str:
         return ""
     for key in NAME_KEYS:
         value = properties.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        if not isinstance(value, str):
+            continue
+        name = value.strip()
+        if name and name.lower() not in NO_NAME_WORDS:
+            return name
     return ""
 
 
@@ -90,8 +101,49 @@ def shapes_in_region(collection: dict, region: list[float]) -> list[Shape]:
         properties = feature.get("properties")
         if not isinstance(properties, dict):
             properties = {}
-        shapes.append(Shape(cut, name_of(properties), properties))
+        shapes.append(Shape(cut, name_of(properties), properties, geometry))
     return shapes
+
+
+def past_edge(shapes: list[Shape]) -> list[Shape]:
+    """The shapes the map's edge cut: their whole shape is bigger than the part on the map."""
+    cut_ones = []
+    for one in shapes:
+        if not one.full.equals(one.geometry):
+            cut_ones.append(one)
+    return cut_ones
+
+
+def full_parts(shapes: list[Shape], dimension: int):
+    """Like parts_of, but on the whole shapes as the server sent them, not cut to the map."""
+    whole_shapes = []
+    for one in shapes:
+        whole_shapes.append(Shape(one.full, one.name, one.properties))
+    return parts_of(whole_shapes, dimension)
+
+
+def edge_clause(shapes: list[Shape], dimension: int) -> tuple[str, str]:
+    """For an area or length answer: what the shapes the edge cut measure whole, as a clause and a working line.
+
+    Both are "" when the edge cut nothing.
+    """
+    cut_ones = past_edge(shapes)
+    if not cut_ones:
+        return "", ""
+    merged = full_parts(shapes, dimension)
+    if merged is None:
+        return "", ""
+    if dimension == 2:
+        value = format(km2(merged.area), ",.2f") + " km²"
+    else:
+        value = format(round(merged.length / 1000, 1), ",.1f") + " km"
+    verb = " reach"
+    if len(cut_ones) == 1:
+        verb = " reaches"
+    clause = (" " + shapes_words(len(cut_ones)) + names_text(named(cut_ones), len(cut_ones))
+              + verb + " past the map's edge; measured whole, it is " + value + ".")
+    working = "\nwhole = the same, on the shapes as the server sent them, not cut to the map's area = " + value
+    return clause, working
 
 
 def parts_of(shapes: list[Shape], dimension: int):
@@ -160,20 +212,23 @@ def answer(op: str, a_title: str, a_shapes: list[Shape], b_title: str, b_shapes:
         if areas is None:
             raise Refused(422, a_title + " has no areas, only lines or points, so it has no area to measure.")
         value = km2(areas.area)
+        clause, edge_working = edge_clause(a_shapes, 2)
         return {"value": value, "unit": "km²", "details": [],
                 "line": a_title + " covers " + format(value, ",.2f") + " km² of the map's area, "
-                + "counting overlapping shapes once.",
+                + "counting overlapping shapes once." + clause,
                 "working": "A = area of all " + str(len(a_shapes)) + " shapes melted into one, cut to the map's area"
-                + " (overlaps counted once) = " + format(value, ",.2f") + " km²"}
+                + " (overlaps counted once) = " + format(value, ",.2f") + " km²" + edge_working}
 
     if op == "length":
         lines = parts_of(a_shapes, 1)
         if lines is None:
             raise Refused(422, a_title + " has no lines, so it has no length to measure.")
         value = round(lines.length / 1000, 1)
+        clause, edge_working = edge_clause(a_shapes, 1)
         return {"value": value, "unit": "km", "details": [],
-                "line": a_title + " runs " + format(value, ",.1f") + " km on the map's area.",
-                "working": "L = length of all lines melted into one, cut to the map's area = " + format(value, ",.1f") + " km"}
+                "line": a_title + " runs " + format(value, ",.1f") + " km on the map's area." + clause,
+                "working": "L = length of all lines melted into one, cut to the map's area = " + format(value, ",.1f") + " km"
+                + edge_working}
 
     if op == "overlap":
         a_areas = parts_of(a_shapes, 2)
@@ -528,6 +583,10 @@ def shortened(text: str) -> str:
 
 
 def title_of(layer: dict) -> str:
+    # A table layer's name already is its map name; the answer says separately that the table's data was used.
+    # A made layer's name ends in " (computed)"; left in, a layer made from it would say "(computed)" twice.
+    if layer["source"] == "table":
+        return layer["spoken"].replace(" (computed)", "")
     return layer["spoken"] + " (" + SERVER_WORDS[layer["source"]] + ")"
 
 
@@ -539,6 +598,8 @@ async def collection_of(layer: dict, region: list[float]) -> dict:
             login, or the server failing.
     """
     title = title_of(layer)
+    if layer["source"] == "table":
+        return layer["geojson"]
     if layer["source"] == "emodnet":
         kind = layer.get("kind", "unknown")
         if kind != "shapes":

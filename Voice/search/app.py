@@ -231,6 +231,9 @@ class LayerName(BaseModel):
     # Or the layer's name as it shows on the map, "Wind Farms (Polygons) (EMODnet)": a layer the
     # helper downloaded keeps its spoken title and its server in its name.
     map_name: str = ""
+    # A layer on the table: its own shapes, read from the session host and sent along (GeoJSON, EPSG:3035).
+    # Measured as they are, nothing downloaded.
+    geojson: dict | None = None
 
 
 class MeasureRequest(BaseModel):
@@ -405,7 +408,10 @@ async def download_layer(request: DownloadRequest):
 
 
 def layer_named(named: LayerName) -> dict | None:
-    """The catalogue entry a measure names, by (source, name) or by its name on the map."""
+    """The catalogue entry a measure names, by (source, name) or by its name on the map. A layer sent with its
+    own shapes is a table layer, measured on them."""
+    if named.geojson is not None:
+        return {"source": "table", "name": named.map_name, "spoken": named.map_name, "geojson": named.geojson}
     if not named.map_name:
         return state.by_name.get((named.source, named.name))
     wanted = named.map_name.strip().lower()
@@ -449,6 +455,10 @@ async def measure_layers(request: MeasureRequest):
         layers.append(layer)
 
     if request.op == "describe":
+        if layers[0]["source"] == "table":
+            message = (measure.title_of(layers[0]) + " has no written description from a server. "
+                       + "Ask about its data instead, such as its fields or its size.")
+            return JSONResponse({"error": message}, status_code=422)
         result = measure.describe(layers[0])
         log.info("describe %s -> %d characters", result["line"][:60], len(result["line"]))
         return result

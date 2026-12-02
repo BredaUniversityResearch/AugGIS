@@ -33,10 +33,12 @@ import time
 
 import numpy
 import shapely
-from shapely.geometry import Point, box
+from shapely.geometry import LineString, Point, box
+from shapely.ops import nearest_points
 
 import colours
 import geoprocess
+import area
 import measure
 from measure import Shape
 from refused import Refused
@@ -451,11 +453,13 @@ def most_counted(counted: list[Shape]) -> str:
 
 
 def run_nearest(a_title: str, a_shapes: list[Shape], b_title: str, b_shapes: list[Shape]) -> dict:
+    """a's shapes with the nearest of b's shapes and how far, plus "lines": one line per shape of a, from it
+    to the nearest point of its nearest shape of b, with the same data, so the joins show on the table."""
     geometries = []
     for one in b_shapes:
         geometries.append(one.geometry)
     tree = shapely.STRtree(geometries)
-    joined = []
+    pairs = []
     for one in a_shapes:
         b_index = int(tree.nearest(one.geometry))
         nearest = b_shapes[b_index]
@@ -463,16 +467,48 @@ def run_nearest(a_title: str, a_shapes: list[Shape], b_title: str, b_shapes: lis
         properties = dict(one.properties)
         properties[NEAREST_KEY] = nearest.name
         properties[DISTANCE_KEY] = metres
-        joined.append(Shape(one.geometry, one.name, properties))
-    joined.sort(key=distance_of)
+        joined_shape = Shape(one.geometry, one.name, properties)
+        pairs.append((joined_shape, line_between(one.geometry, nearest.geometry)))
+    pairs.sort(key=pair_distance)
+    joined = []
+    for joined_shape, _ in pairs:
+        joined.append(joined_shape)
     closest = joined[0]
     furthest = joined[-1]
+    planned = graded_types(joined, DISTANCE_KEY, DEFAULT_CLASSES, "quantile")
+    # After graded_types, so each line carries its shape's class and gets its colour.
+    lines = []
+    for joined_shape, between in pairs:
+        if between is not None:
+            lines.append(Shape(between, joined_shape.name, dict(joined_shape.properties)))
     line = (a_title + ": each of its " + str(len(joined)) + " shapes now has the nearest shape of " + b_title
             + " and how far it is. Closest " + measure.distance_words(distance_of(closest)) + described(closest)
-            + ", furthest " + measure.distance_words(distance_of(furthest)) + described(furthest) + ".")
+            + ", furthest " + measure.distance_words(distance_of(furthest)) + described(furthest) + "."
+            + lines_words(len(lines)))
     result = made(a_title + " with the nearest of " + b_title, joined, distance_of(closest), "m", line)
-    result["planned"] = graded_types(joined, DISTANCE_KEY, DEFAULT_CLASSES, "quantile")
+    result["planned"] = planned
+    result["lines"] = lines
     return result
+
+
+def line_between(geometry, target) -> LineString | None:
+    """The shortest line from a shape to a target shape, or None when they touch."""
+    start, end = nearest_points(geometry, target)
+    if start.equals(end):
+        return None
+    return LineString([start, end])
+
+
+def pair_distance(pair: tuple) -> int:
+    return distance_of(pair[0])
+
+
+def lines_words(count: int) -> str:
+    if count == 0:
+        return ""
+    if count == 1:
+        return " A line joins it to its nearest, as its own layer."
+    return " " + str(count) + " lines join each to its nearest, as their own layer."
 
 
 def distance_of(one: Shape) -> int:
@@ -843,6 +879,7 @@ def run_peaks(title: str, shapes: list[Shape], params: dict) -> dict:
     by_place = {}
     highest = 0.0
     for one in shapes:
+        read_grid_numbers(one)
         place = (one.properties[ROW_KEY], one.properties[COLUMN_KEY])
         by_place[place] = one
         highest = max(highest, one.properties[DENSITY_KEY])
@@ -868,6 +905,13 @@ def run_peaks(title: str, shapes: list[Shape], params: dict) -> dict:
     line = (str(len(peaks)) + " peaks in " + title + ", where it is denser than all around: " + ", ".join(values)
             + " per km².")
     return made("Peaks of " + title, peaks, len(peaks), "points", line)
+
+
+def read_grid_numbers(one: Shape) -> None:
+    """A heatmap read back from the table has its density, row and column as text; make them numbers again."""
+    one.properties[DENSITY_KEY] = float(one.properties[DENSITY_KEY])
+    one.properties[ROW_KEY] = int(float(one.properties[ROW_KEY]))
+    one.properties[COLUMN_KEY] = int(float(one.properties[COLUMN_KEY]))
 
 
 def density_of(one: Shape) -> float:
@@ -934,7 +978,9 @@ def top_text(kept: list[Shape], key: str) -> str:
     return ", ".join(parts)
 
 
-MEASURE_OPS = ("fields", "stats", "pairs", "shape", "top", "count_in")
+MEASURE_OPS = ("fields", "stats", "pairs", "shape", "top", "count_in", "where", "share", "list")
+# How many names "list" reads out at most; the rest are counted.
+MAX_LISTED = 40
 MEASURE_NEEDS_B = ("pairs", "count_in")
 # The most attributes a shape answer lists.
 MAX_SHAPE_FIELDS = 6
@@ -1051,16 +1097,7 @@ def answer_pairs(a_title: str, a_shapes: list[Shape], b_title: str, b_shapes: li
 
 def answer_shape(title: str, shapes: list[Shape], wanted: str) -> dict:
     """One shape picked by its name: its size on the map and its first attributes."""
-    if not wanted.strip():
-        raise Refused(400, "The measure shape needs a \"name\": which shape of " + title + " to describe.")
-    matches = []
-    for one in shapes:
-        if one.name and wanted.strip().lower() in one.name.lower():
-            matches.append(one)
-    if not matches:
-        names = measure.named(shapes)
-        raise Refused(422, "No shape of " + title + " on the map's area is called " + repr(wanted) + "."
-                      + measure.names_text(names, len(shapes)).replace(": ", " Some of its shapes: ", 1))
+    matches = shapes_named(title, shapes, wanted, "shape")
     one = matches[0]
     if one.geometry.area > 0:
         value = measure.km2(one.geometry.area)
@@ -1081,6 +1118,103 @@ def answer_shape(title: str, shapes: list[Shape], wanted: str) -> dict:
     working = ("size = " + one.name + "'s outline, cut to the map's area, measured = " + size
                + "\n(a shape cut at the map's edge counts only the part on the map; its attributes are for the whole shape)")
     return {"value": value, "unit": unit, "details": [one.name], "line": line + ".", "working": working}
+
+
+def shapes_named(title: str, shapes: list[Shape], wanted: str, op: str) -> list[Shape]:
+    """The shapes whose name holds wanted (any case), for shape and where.
+
+    Raises:
+        Refused: 400 without a name, 422 when no shape on the map's area has it, naming some that do exist.
+    """
+    if not wanted.strip():
+        raise Refused(400, "The measure " + op + " needs a \"name\": which shape of " + title + ".")
+    matches = []
+    for one in shapes:
+        if one.name and wanted.strip().lower() in one.name.lower():
+            matches.append(one)
+    if not matches:
+        names = measure.named(shapes)
+        raise Refused(422, "No shape of " + title + " on the map's area is called " + repr(wanted) + "."
+                      + measure.names_text(names, len(shapes)).replace(": ", " Some of its shapes: ", 1))
+    return matches
+
+
+def side_of_map(x: float, y: float, region: list[float]) -> str:
+    """Where a point lies on the map, in thirds: "the north-west", "the middle", "the south"."""
+    width = region[2] - region[0]
+    height = region[3] - region[1]
+    across = ""
+    if x < region[0] + width / 3:
+        across = "west"
+    elif x > region[2] - width / 3:
+        across = "east"
+    up = ""
+    if y < region[1] + height / 3:
+        up = "south"
+    elif y > region[3] - height / 3:
+        up = "north"
+    if not up and not across:
+        return "the middle"
+    if up and across:
+        return "the " + up + "-" + across
+    return "the " + up + across
+
+
+def answer_where(title: str, shapes: list[Shape], wanted: str, region: list[float]) -> dict:
+    """Where one named shape is: which part of the map, and its centre in degrees."""
+    matches = shapes_named(title, shapes, wanted, "where")
+    one = matches[0]
+    centre = one.full.representative_point()
+    longitude, latitude = area.TO_DEGREES.transform(centre.x, centre.y)
+    position = (area.degrees_words(latitude, "N", "S") + ", " + area.degrees_words(longitude, "E", "W"))
+    line = one.name + " (" + title + ") lies in " + side_of_map(centre.x, centre.y, region) + " of the map, at " + position
+    if not one.full.equals(one.geometry):
+        line = line + "; it reaches past the map's edge"
+    if len(matches) > 1:
+        line = line + ". " + str(len(matches) - 1) + " more shapes have " + repr(wanted) + " in their name"
+    working = ("centre = a point inside " + one.name + "'s whole outline, turned from EPSG:3035 into degrees = "
+               + position + "\npart of the map = which third across and up the map that point is in")
+    return {"value": None, "unit": "", "details": [one.name], "line": line + ".", "working": working}
+
+
+def answer_share(title: str, shapes: list[Shape], region: list[float]) -> dict:
+    """How much of the map's area a layer's areas cover, in percent."""
+    areas = measure.parts_of(shapes, 2)
+    if areas is None:
+        raise Refused(422, title + " has no areas, only lines or points, so it covers no share of the map.")
+    map_km2 = measure.km2((region[2] - region[0]) * (region[3] - region[1]))
+    layer_km2 = measure.km2(areas.area)
+    share = round(100 * layer_km2 / map_km2, 1)
+    line = (title + " covers " + format(share, ".1f") + "% of the map's area: " + format(layer_km2, ",.2f")
+            + " of " + format(map_km2, ",.0f") + " km², counting overlapping shapes once.")
+    working = ("A = area of all shapes melted into one, cut to the map's area = " + format(layer_km2, ",.2f") + " km²\n"
+               + "M = the map's area = " + format(map_km2, ",.0f") + " km²\nshare = A ÷ M × 100 = "
+               + format(share, ".1f") + "%")
+    return {"value": share, "unit": "%", "details": [], "line": line, "working": working}
+
+
+def answer_list(title: str, shapes: list[Shape]) -> dict:
+    """The names of a layer's shapes on the map, A to Z, each once, at most MAX_LISTED, with the unnamed counted."""
+    names = []
+    unnamed = 0
+    for one in shapes:
+        if not one.name:
+            unnamed += 1
+            continue
+        if one.name not in names:
+            names.append(one.name)
+    names.sort(key=str.lower)
+    if not names:
+        raise Refused(422, "None of the " + str(len(shapes)) + " shapes of " + title + " on the map's area has a name.")
+    shown = names[:MAX_LISTED]
+    line = title + " has " + str(len(names)) + " named shapes on the map's area: " + ", ".join(shown)
+    if len(names) > MAX_LISTED:
+        line = line + " and " + str(len(names) - MAX_LISTED) + " more"
+    if unnamed:
+        line = line + "; " + str(unnamed) + " more have no name"
+    working = "names = the distinct names of the shapes with any part on the map's area, A to Z"
+    return {"value": len(names), "unit": "names", "details": shown[:measure.MAX_NAMED], "line": line + ".",
+            "working": working}
 
 
 def answer_top(title: str, shapes: list[Shape], params: dict) -> dict:
@@ -1130,6 +1264,12 @@ async def measure_layers(op: str, layer_a: dict, layer_b: dict | None, region: l
         top_params = dict(params)
         top_params["field"] = field
         result = answer_top(a_title, a_shapes, top_params)
+    elif op == "where":
+        result = answer_where(a_title, a_shapes, text_param(params, "name"), region)
+    elif op == "share":
+        result = answer_share(a_title, a_shapes, region)
+    elif op == "list":
+        result = answer_list(a_title, a_shapes)
     else:
         b_title = measure.title_of(layer_b)
         b_shapes = measure.shapes_in_region(await measure.collection_of(layer_b, region), region)
