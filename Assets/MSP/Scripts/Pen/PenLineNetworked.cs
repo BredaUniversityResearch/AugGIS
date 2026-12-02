@@ -18,6 +18,7 @@ public class PenLineNetworked : NetworkBehaviour, IPenLineEditHandler
 	private NetworkVariable<float> m_syncedLineWidth = new NetworkVariable<float>(0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
 	private NetworkVariable<bool> m_lineIsFinished = new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 	private NetworkVariable<bool> m_isClosed = new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+	private NetworkVariable<bool> m_isMeasuring = new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
 	//True on the drawer while it is drawing: its local stroke is authoritative and incoming list changes are ignored
 	private bool m_isDrawingLocally = false;
@@ -74,6 +75,8 @@ public class PenLineNetworked : NetworkBehaviour, IPenLineEditHandler
 		m_syncedPoints.OnListChanged += OnPointListChanged;
 		m_lineIsFinished.OnValueChanged += OnLineFinishedChanged;
 		m_isClosed.OnValueChanged += OnClosedChanged;
+		m_isMeasuring.OnValueChanged += OnMeasuringChanged;
+		m_lineScript.SetMeasuringWithoutNotify(m_isMeasuring.Value);
 
 		m_lineScript.LineErasedEvent += OnLineErased;
 		m_lineScript.LineFinishedEvent += OnLineFinished;
@@ -119,6 +122,7 @@ public class PenLineNetworked : NetworkBehaviour, IPenLineEditHandler
 		m_syncedPoints.OnListChanged -= OnPointListChanged;
 		m_lineIsFinished.OnValueChanged -= OnLineFinishedChanged;
 		m_isClosed.OnValueChanged -= OnClosedChanged;
+		m_isMeasuring.OnValueChanged -= OnMeasuringChanged;
 		m_syncedLineColor.OnValueChanged -= OnSyncedColorValueChanged;
 		m_syncedLineWidth.OnValueChanged -= OnSyncedWidthValueChanged;
 		UnsubscribeDrawingEvents();
@@ -305,6 +309,29 @@ public class PenLineNetworked : NetworkBehaviour, IPenLineEditHandler
 			return;
 
 		NetworkObject.ChangeOwnership(sender);
+	}
+
+	#endregion
+
+	#region Measuring
+
+	public void RequestSetMeasuring(bool a_measuring)
+	{
+		SetMeasuringServerRpc(a_measuring);
+	}
+
+	[Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+	void SetMeasuringServerRpc(bool a_measuring)
+	{
+		//Only finished lines can be toggled (the toggler only targets those)
+		if (!m_lineIsFinished.Value)
+			return;
+		m_isMeasuring.Value = a_measuring;
+	}
+
+	private void OnMeasuringChanged(bool a_previousValue, bool a_newValue)
+	{
+		m_lineScript.SetMeasuringWithoutNotify(a_newValue);
 	}
 
 	#endregion

@@ -157,6 +157,7 @@ GameObject:
   - component: {fileID: 4309111234813278520}
   - component: {fileID: 7188526416137911927}
   - component: {fileID: 9084449639746466737}
+  - component: {fileID: 6426191577596651198}
   m_Layer: 11
   m_Name: PenLine
   m_TagString: Drawing
@@ -279,6 +280,7 @@ MonoBehaviour:
   m_lineWidth: 0
   m_isClosed: 0
   m_isFinished: 0
+  m_isMeasuring: 0
 --- !u!114 &1352036567381129355
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -369,3 +371,18 @@ MonoBehaviour:
   m_shadowColor: {r: 0, g: 0, b: 0, a: 0.5}
   m_shadowSize: 0.006
   m_shadowHeightOffset: 0.001
+--- !u!114 &6426191577596651198
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 8148036036832361457}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 94ec800d49c9f7d42922002e8bde4bec, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::PenLineMeasurementLabel
+  m_labelPrefab: {fileID: 3127845093316522101, guid: 7c4e2a91d5b84f3e9a06b1c8e2f5d317, type: 3}
+  m_heightAboveLine: 0.03
+  m_labelScale: 1

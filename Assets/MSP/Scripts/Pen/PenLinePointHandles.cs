@@ -276,7 +276,7 @@ public class PenLinePointHandles : MonoBehaviour
 				continue;
 
 			Vector3 localHand = transform.InverseTransformPoint(handPosition);
-			if (DistanceToPolyline(localHand, points, m_line.IsClosed) <= localDistance)
+			if (PenLine.DistanceToPolyline(localHand, points, m_line.IsClosed) <= localDistance)
 				return true;
 		}
 		return false;
@@ -290,24 +290,6 @@ public class PenLinePointHandles : MonoBehaviour
 				return true;
 		}
 		return false;
-	}
-
-	private static float DistanceToPolyline(Vector3 a_point, IReadOnlyList<PenLinePoint> a_points, bool a_closed)
-	{
-		if (a_points.Count == 1)
-			return Vector3.Distance(a_point, a_points[0].Position);
-
-		float min = float.MaxValue;
-		//KH: Could be simplified to just check distance to points, rather than line segments
-		for (int i = 1; i < a_points.Count; i++)
-		{
-			min = Mathf.Min(min, LineSimplification.PerpendicularDistance(a_point, a_points[i - 1].Position, a_points[i].Position));
-		}
-		if (a_closed)
-		{
-			min = Mathf.Min(min, LineSimplification.PerpendicularDistance(a_point, a_points[a_points.Count - 1].Position, a_points[0].Position));
-		}
-		return min;
 	}
 
 	private static void RefreshHands()

@@ -24,6 +24,7 @@ public class PenLine : MonoBehaviour
 	// Raised whenever the point model changes for any reason (drawing, editing, network sync)
 	public Action PointsChangedEvent;
 	public Action<bool> ClosedChangedEvent;
+	public Action<bool> MeasuringChangedEvent;
 	private Action<bool> m_continueCallback;
 
 	[SerializeField] private GameObjectSet m_set;
@@ -55,6 +56,7 @@ public class PenLine : MonoBehaviour
 	[SerializeField] [ReadOnly] private float m_lineWidth;
 	[SerializeField] [ReadOnly] private bool m_isClosed;
 	[SerializeField] [ReadOnly] private bool m_isFinished;
+	[SerializeField] [ReadOnly] private bool m_isMeasuring;
 	private LineRenderer m_lineRenderer;
 	private MeshCollider m_meshCollider;
 	private readonly List<PenLinePoint> m_points = new List<PenLinePoint>();
@@ -66,6 +68,7 @@ public class PenLine : MonoBehaviour
 	public float LineWidth => m_lineWidth;
 	public bool IsClosed => m_isClosed;
 	public bool IsFinished => m_isFinished;
+	public bool IsMeasuring => m_isMeasuring;
 	public Color LineColor => m_lineColor;
 	public float RemoveHeight => m_removeHeight;
 	public int PointCount => m_points.Count;
@@ -671,6 +674,50 @@ public class PenLine : MonoBehaviour
 		m_lineRenderer.loop = a_closed;
 		UpdateFill();
 		ClosedChangedEvent?.Invoke(a_closed);
+	}
+
+	/// <summary>
+	/// Shared distance check from a point to the line's polyline, all in line-local space.
+	/// </summary>
+	public static float DistanceToPolyline(Vector3 a_point, IReadOnlyList<PenLinePoint> a_points, bool a_closed)
+	{
+		if (a_points.Count == 0)
+			return float.MaxValue;
+		if (a_points.Count == 1)
+			return Vector3.Distance(a_point, a_points[0].Position);
+
+		float min = float.MaxValue;
+		for (int i = 1; i < a_points.Count; i++)
+		{
+			min = Mathf.Min(min, LineSimplification.PerpendicularDistance(a_point, a_points[i - 1].Position, a_points[i].Position));
+		}
+		if (a_closed)
+		{
+			min = Mathf.Min(min, LineSimplification.PerpendicularDistance(a_point, a_points[a_points.Count - 1].Position, a_points[0].Position));
+		}
+		return min;
+	}
+
+	#endregion
+
+	#region Measuring
+
+	/// <summary>
+	/// Turns measurement mode (length / area label) on or off. Applied locally right away, the edit handler syncs it.
+	/// </summary>
+	public void RequestSetMeasuring(bool a_measuring)
+	{
+		SetMeasuringWithoutNotify(a_measuring);
+		EditHandler?.RequestSetMeasuring(a_measuring);
+	}
+
+	public void SetMeasuringWithoutNotify(bool a_measuring)
+	{
+		if (m_isMeasuring == a_measuring)
+			return;
+
+		m_isMeasuring = a_measuring;
+		MeasuringChangedEvent?.Invoke(a_measuring);
 	}
 
 	#endregion

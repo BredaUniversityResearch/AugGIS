@@ -32,4 +32,9 @@ public interface IPenLineEditHandler
 	/// Requests the right to move the line's transform. Only granted while this client holds both given points.
 	/// </summary>
 	void RequestTransformAuthority(ulong a_pointA, ulong a_pointB);
+
+	/// <summary>
+	/// Requests to turn measurement mode (length / area label) of this finished line on or off.
+	/// </summary>
+	void RequestSetMeasuring(bool a_measuring);
 }
