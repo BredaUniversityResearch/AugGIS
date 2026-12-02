@@ -126,7 +126,7 @@ public class WorldManager : NetworkBehaviour
 			m_gisHttpServer = new GisHttpServer(
 				new ILayerPayloadProvider[] {new SqliteLayerPayloadProvider(m_gisDatabaseService.DatabasePath), 
 				new DrawingLayerPayloadProvider(m_lineDrawingSet, m_penColorPalette),
-				new PlaceableLayerPayloadProvider(m_mapPawnSet)},
+				new PlaceableLayerPayloadProvider(m_mapPawnSet, m_mapToolSet)},
 				new GpkgLayerStore(m_gisDatabaseService.DatabasePath), 
 				GisHttpServer.ResolvePort());
 			m_gisHttpServer.Start();

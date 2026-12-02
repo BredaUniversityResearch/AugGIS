@@ -8,15 +8,12 @@ namespace MSP.Scripts.GisData
     public class DrawingLayerPayloadProvider : ILayerPayloadProvider
     {
         public const int DRAWING_LAYER_ID = -1;
-
         private const string OTHER_TYPE_NAME = "Other";
 
         private readonly GameObjectSet m_drawingLineSet;
         private readonly PenColorPalette m_colorPalette;
 
-        //Layer types are the palette colours in palette order, followed by one "Other" type
-        //for lines whose colour isn't in the palette. Indices are stable regardless of which
-        //colours are currently drawn, so a type always means the same colour.
+        //Layer types are the palette colours in palette order, followed by one "Other" type for lines whose colour isn't in the palette. 
         private int OtherTypeIndex => m_colorPalette != null ? m_colorPalette.Count : 0;
 
         public DrawingLayerPayloadProvider(GameObjectSet a_drawingLineSet, PenColorPalette a_colorPalette)

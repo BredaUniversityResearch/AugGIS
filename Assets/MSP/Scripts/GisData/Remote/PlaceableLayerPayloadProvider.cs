@@ -6,26 +6,22 @@ using UnityEngine;
 namespace MSP.Scripts.GisData
 {
 	/// <summary>
-	/// Serves the tools placed on the map (MapPlaceableTool, e.g. pawns) as a point
-	/// vector layer, in the same manifest format and coordinate space as
-	/// SqliteLayerPayloadProvider. Only tools that are currently placed on the map are
-	/// included. Each distinct tool station entry (category + entry) becomes one entry
-	/// in the layer's types catalogue.
+	/// Serves the tools placed on the map (MapPlaceableTool, e.g. pawns and layer probes) as a point vector layer,
+	/// in the same manifest format and coordinate space as SqliteLayerPayloadProvider.
+	/// Only tools that are currently placed on the map are included.
+	/// Each distinct entry (visuals prefab) becomes one entry in the layer's types catalogue.
 	/// </summary>
 	public class PlaceableLayerPayloadProvider : ILayerPayloadProvider
 	{
 		public const int PLACEABLE_LAYER_ID = -2;
 
-		private readonly GameObjectSet m_placeableSet;
-		private readonly ToolStationElementConfig m_toolStationConfig;
+		private readonly GameObjectSet[] m_placeableSets;
 
-		/// <param name="a_placeableSet">Set holding the placeable tools, e.g. MapPawnSet.
-		/// Objects without a MapPlaceableTool are skipped, so a mixed set like MapToolSet works too.</param>
-		/// <param name="a_toolStationConfig">Optional. Used to name types after their tool station category.</param>
-		public PlaceableLayerPayloadProvider(GameObjectSet a_placeableSet, ToolStationElementConfig a_toolStationConfig = null)
+		/// <param name="a_placeableSets">Sets holding the placeable tools, e.g. MapPawnSet and MapToolSet.
+		/// Objects without a MapPlaceableTool are skipped, so mixed sets work too.</param>
+		public PlaceableLayerPayloadProvider(params GameObjectSet[] a_placeableSets)
 		{
-			m_placeableSet = a_placeableSet;
-			m_toolStationConfig = a_toolStationConfig;
+			m_placeableSets = a_placeableSets;
 		}
 
 		public bool TryGetAsset(int a_layerId, string a_assetKey, out LayerAsset a_asset)
@@ -70,61 +66,47 @@ namespace MSP.Scripts.GisData
 			a_objects = new JArray();
 			a_types = new JArray();
 
-			//(category, entry) -> index into a_types
-			Dictionary<(int, int), int> typeIndices = new Dictionary<(int, int), int>();
+			//entry name -> index into a_types
+			Dictionary<string, int> typeIndices = new Dictionary<string, int>();
 
-			foreach (GameObject placeableObject in m_placeableSet)
+			foreach (GameObjectSet placeableSet in m_placeableSets)
 			{
-				if (placeableObject == null)
+				if (placeableSet == null)
 					continue;
 
-				MapPlaceableTool tool = placeableObject.GetComponent<MapPlaceableTool>();
-				if (tool == null || !tool.IsPlaced)
-					continue;
-
-				ToolStationSelection selection = placeableObject.GetComponent<ToolStationSelection>();
-				ToolStation.IndexData indexData = selection != null
-					? selection.StationIndexData
-					: new ToolStation.IndexData { CategoryIndex = -1, EntryIndex = -1 };
-
-				string visualName = placeableObject.TryGetComponent(out IPlaceableVisual visual) && visual.VisualsPrefab != null
-					? visual.VisualsPrefab.name
-					: placeableObject.name;
-				string categoryName = GetCategoryName(indexData.CategoryIndex);
-
-				(int, int) typeKey = (indexData.CategoryIndex, indexData.EntryIndex);
-				if (!typeIndices.TryGetValue(typeKey, out int typeIndex))
+				foreach (GameObject placeableObject in placeableSet)
 				{
-					typeIndex = a_types.Count;
-					typeIndices.Add(typeKey, typeIndex);
-					a_types.Add(new JObject
+					if (placeableObject == null)
+						continue;
+
+					MapPlaceableTool tool = placeableObject.GetComponent<MapPlaceableTool>();
+					if (tool == null || !tool.IsPlaced)
+						continue;
+
+					string entryName = placeableObject.TryGetComponent(out IPlaceableVisual visual) && visual.VisualsPrefab != null
+						? visual.VisualsPrefab.name
+						: placeableObject.name;
+
+					if (!typeIndices.TryGetValue(entryName, out int typeIndex))
 					{
-						["name"] = categoryName != null ? $"{categoryName} - {visualName}" : visualName
+						typeIndex = a_types.Count;
+						typeIndices.Add(entryName, typeIndex);
+						a_types.Add(new JObject { ["name"] = entryName });
+					}
+
+					a_objects.Add(new JObject
+					{
+						["points"] = new JArray(WorldToConfigPoint(tool.transform.position)),
+						["gaps"] = JValue.CreateNull(),
+						["types"] = new JArray(typeIndex),
+						["metadata"] = new JObject
+						{
+							["entry"] = entryName,
+							["heading"] = WorldToConfigHeading(tool.transform.forward)
+						}
 					});
 				}
-
-				a_objects.Add(new JObject
-				{
-					["points"] = new JArray(WorldToConfigPoint(tool.transform.position)),
-					["gaps"] = JValue.CreateNull(),
-					["types"] = new JArray(typeIndex),
-					["metadata"] = new JObject
-					{
-						["category"] = categoryName,
-						["categoryIndex"] = indexData.CategoryIndex,
-						["entryIndex"] = indexData.EntryIndex,
-						["visual"] = visualName,
-						["heading"] = WorldToConfigHeading(tool.transform.forward)
-					}
-				});
 			}
-		}
-
-		private string GetCategoryName(int a_categoryIndex)
-		{
-			if (m_toolStationConfig == null || a_categoryIndex < 0 || a_categoryIndex >= m_toolStationConfig.categorySettings.Count)
-				return null;
-			return m_toolStationConfig.categorySettings[a_categoryIndex].name;
 		}
 
 		//Unity world position -> dataset-projection [x, y], the same space
