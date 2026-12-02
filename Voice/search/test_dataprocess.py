@@ -85,6 +85,44 @@ def test_nearest():
     assert distances["South"] == 4000
 
 
+PLATFORMS = [Shape(Point(1000, 1000), "P1", {}), Shape(Point(8000, 8000), "P2", {}), Shape(Point(5000, 1000), "P3", {})]
+PORTS = [Shape(Point(1000, 4000), "Harbour", {}), Shape(Point(9000, 9000), "Dock", {})]
+
+
+def test_nearest_points_to_points_makes_a_line_to_each_nearest():
+    made = run("nearest", PLATFORMS, b=PORTS)
+    lines = {one.name: one for one in made["lines"]}
+    assert len(lines) == 3
+    assert list(lines["P1"].geometry.coords) == [(1000, 1000), (1000, 4000)]
+    assert list(lines["P2"].geometry.coords) == [(8000, 8000), (9000, 9000)]
+    assert lines["P1"].properties["nearest"] == "Harbour"
+    assert lines["P1"].properties["distance m"] == 3000
+    assert "class" in lines["P1"].properties
+    assert "3 lines join" in made["line"]
+
+
+def test_nearest_points_to_an_area_ends_on_its_edge_and_skips_a_point_inside():
+    points = [Shape(Point(6000, 8000), "outside", {}), Shape(Point(2000, 8000), "inside", {})]
+    made = run("nearest", points, b=NATURA)
+    assert len(made["lines"]) == 1
+    line = made["lines"][0]
+    assert line.name == "outside"
+    assert list(line.geometry.coords) == [(6000, 8000), (5000, 8000)]
+    assert line.properties["distance m"] == 1000
+
+
+def test_plan_ending_in_nearest_adds_a_lines_layer():
+    named = {"platforms": plan.Named("Platforms (EMODnet)", PLATFORMS), "ports": plan.Named("Ports (EMODnet)", PORTS)}
+    steps = plan.checked_steps([{"op": "nearest", "of": "platforms", "with": "ports"}], ["platforms", "ports"])
+    result = plan.compute(steps, named, REGION, REGION)
+    lines_layer = result["more_layers"][-1]
+    assert lines_layer["tags"] == ["Line"]
+    assert lines_layer["short"] == "Platforms to Ports (lines) (computed)"
+    assert len(lines_layer["short"]) <= 40
+    assert lines_layer["name"].endswith("(lines) (computed)")
+    assert len(lines_layer["types"]) >= 2
+
+
 def test_normalize_per_km2():
     made = run("normalize", FARMS, {"field": "capacity", "method": "density"})
     values = {one.name: one.properties["capacity per km²"] for one in made["shapes"]}
@@ -206,3 +244,62 @@ def test_answer_count_in_counts_each_shape():
     made = dataprocess.answer_count_in("A", FARMS, "B", WRECKS)
     assert made["value"] == 3
     assert made["line"].startswith("3 shapes of B lie in 2 of the 3 shapes of A; most in North (2)")
+
+
+BELGIAN = [3797132.0, 3137432.0, 3965925.0, 3291676.0]
+
+
+def test_where_names_the_part_of_the_map_and_the_degrees():
+    borssele = Shape(box(3800000, 3140000, 3810000, 3150000), "Borssele", {})
+    rentel = Shape(box(3900000, 3250000, 3905000, 3255000), "Rentel", {})
+    result = dataprocess.answer_where("Wind Farms", [borssele, rentel], "borss", BELGIAN)
+    assert result["line"].startswith("Borssele (Wind Farms) lies in the south-west of the map, at 51.")
+    assert " N, " in result["line"] and result["line"].endswith(" E.")
+    assert result["details"] == ["Borssele"]
+
+
+def test_where_says_when_the_shape_reaches_past_the_edge():
+    whole = box(-1000, 4000, 2000, 6000)
+    cut = whole.intersection(box(*REGION))
+    one = Shape(cut, "Edge Farm", {}, whole)
+    result = dataprocess.answer_where("Farms", [one], "edge", REGION)
+    assert "it reaches past the map's edge" in result["line"]
+    assert "the west" in result["line"]
+
+
+def test_where_without_a_match_names_some_shapes():
+    one = Shape(box(0, 0, 10, 10), "Rentel", {})
+    with pytest.raises(Refused) as refused:
+        dataprocess.answer_where("Farms", [one], "nowhere", REGION)
+    assert refused.value.status == 422
+    assert "Rentel" in refused.value.message
+
+
+def test_share_is_the_percent_of_the_map_covered():
+    one = Shape(box(0, 0, 5_000, 2_000), "A", {})
+    result = dataprocess.answer_share("Zones", [one], REGION)
+    assert result["value"] == 10.0
+    assert result["unit"] == "%"
+    assert result["line"].startswith("Zones covers 10.0% of the map's area: 10.00 of 100 km²")
+
+
+def test_share_of_lines_is_refused():
+    one = Shape(LineString([(0, 0), (5, 5)]), "Lane", {})
+    with pytest.raises(Refused):
+        dataprocess.answer_share("Lanes", [one], REGION)
+
+
+def test_list_names_each_shape_once_a_to_z_and_counts_the_unnamed():
+    shapes = [Shape(Point(1, 1), "beta", {}), Shape(Point(2, 2), "Alpha", {}), Shape(Point(3, 3), "beta", {}),
+              Shape(Point(4, 4), "", {})]
+    result = dataprocess.answer_list("Wrecks", shapes)
+    assert result["line"] == "Wrecks has 2 named shapes on the map's area: Alpha, beta; 1 more have no name."
+    assert result["value"] == 2
+
+
+def test_list_stops_at_the_limit():
+    shapes = []
+    for number in range(dataprocess.MAX_LISTED + 5):
+        shapes.append(Shape(Point(number, number), "Wreck " + str(number).zfill(3), {}))
+    result = dataprocess.answer_list("Wrecks", shapes)
+    assert result["line"].endswith(" and 5 more.")

@@ -264,3 +264,37 @@ def test_combine_of_areas_with_lines_is_refused():
     with pytest.raises(Refused) as refused:
         run("combine", shapes(square(0, 0, 1000)), shapes(line([[0, 500], [3000, 500]])))
     assert refused.value.status == 422
+
+
+def test_a_merge_tags_each_shape_with_its_layer_and_colours_by_it():
+    farms = shapes(square(1_000, 1_000, 1_000, "Farm"))
+    zones = shapes(square(5_000, 5_000, 1_000, "Zone"))
+    result = geoprocess.run("merge", "Wind Farms", farms, "Natura", zones, None, REGION)
+    assert [one.properties["from"] for one in result["shapes"]] == ["Wind Farms", "Natura"]
+    titles = [planned["title"] for planned in result["planned"]]
+    assert titles == ["Wind Farms", "Natura"]
+    built = geoprocess.entry_of(result["title"], result["shapes"], REGION, result["planned"])
+    types = [item["types"][0] for item in built["layer"]["data"]]
+    assert types == [0, 1]
+    assert built["layer"]["types"][0]["polygonColor"] != built["layer"]["types"][1]["polygonColor"]
+
+
+def test_a_combine_is_coloured_by_where_each_shape_was_found():
+    a = shapes(square(1_000, 1_000, 1_000, "Same"), square(7_000, 7_000, 500, "Only A"))
+    b = shapes(square(1_000, 1_000, 1_000, "Same"))
+    result = geoprocess.run("combine", "EMODnet farms", a, "Team farms", b, None, REGION)
+    assert [planned["title"] for planned in result["planned"]] == ["both", "EMODnet farms", "Team farms"]
+
+
+def test_a_merge_of_areas_and_lines_comes_back_as_two_named_layers():
+    farms = shapes(square(1_000, 1_000, 1_000, "Farm"))
+    cables = shapes(line([[0, 5_000], [9_000, 5_000]], "Cable"))
+    result = geoprocess.run("merge", "Wind Farms", farms, "Cables", cables, None, REGION)
+    built = geoprocess.entry_of(result["title"], result["shapes"], REGION, result["planned"])
+    assert built["layer"]["name"] == "Wind Farms with Cables (computed)"
+    assert built["layer"]["tags"] in (["Polygon"], ["Line"])
+    assert len(built["more_layers"]) == 1
+    extra = built["more_layers"][0]
+    assert extra["name"].startswith("Wind Farms with Cables (")
+    assert extra["name"].endswith(") (computed)")
+    assert extra["tags"] != built["layer"]["tags"]

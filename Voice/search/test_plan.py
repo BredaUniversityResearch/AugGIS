@@ -84,3 +84,33 @@ def test_only_the_layers_a_step_uses_are_downloaded_and_the_reach_is_the_sum_of_
                                 {"op": "buffer", "of": "x", "distance": 250}], ["a", "unused"])
     assert plan.used_layers(steps, ["a", "unused"]) == ["a"]
     assert plan.reach_of(steps) == 750
+
+
+def test_the_short_name_uses_core_names_and_the_full_name_keeps_everything():
+    steps = plan.checked_steps([{"op": "buffer", "of": "areas", "distance": 500}], ["areas"])
+    layers = {"areas": named("Military Areas (Polygons) (EMODnet)", REGION, square(0, 0, 2000))}
+    result = plan.compute(steps, layers, REGION, REGION)
+    assert result["layer"]["name"] == "500 m around Military Areas (Polygons) (EMODnet) (computed)"
+    assert result["layer"]["short"] == "500 m around Military Areas (computed)"
+
+
+def test_a_long_chain_gets_a_short_name_that_fits_the_menu():
+    steps = plan.checked_steps([{"op": "buffer", "of": "lanes", "distance": 2000, "as": "near"},
+                                {"op": "hull", "of": "farms", "as": "outline"},
+                                {"op": "merge", "of": "wrecks", "with": "near", "as": "two"},
+                                {"op": "merge", "of": "two", "with": "outline"}], ["wrecks", "lanes", "farms"])
+    layers = {"wrecks": named("Worldwide wreck locations (UK Hydrographic Office) (EMODnet)", REGION,
+                              square(0, 0, 500)),
+              "lanes": named("National shipping lanes (team GeoServer)", REGION, square(3000, 0, 500)),
+              "farms": named("Wind Farms (Polygons) (EMODnet)", REGION, square(6000, 0, 500))}
+    result = plan.compute(steps, layers, REGION, REGION)
+    assert result["layer"]["short"] == "Merge of 3 layers (computed)"
+    assert len(result["layer"]["name"]) > 100
+
+
+def test_a_short_name_too_long_for_the_menu_is_cut_at_a_word():
+    import geoprocess
+    short = geoprocess.short_name("Peaks of Heatmap of Worldwide wreck locations")
+    assert len(short) <= geoprocess.MAX_SHORT_CHARS
+    assert short == "Peaks of Heatmap… (computed)"
+    assert short.count("(computed)") == 1

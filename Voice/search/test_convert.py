@@ -166,12 +166,24 @@ def test_multilinestring_becomes_one_object_per_line_with_the_top_line_colour():
     assert entry["data"][0]["gaps"] == []
 
 
-def test_shapes_of_another_geometry_are_skipped():
+def test_shapes_of_another_geometry_become_a_layer_of_their_own():
     collection = saved("polygons.json")
-    collection["features"].append(saved("points.json")["features"][1])
+    point = saved("points.json")["features"][1]
+    collection["features"].append(point)
     result = convert.build_entry("Wind Farms", collection, rules("legend_simple.json"), REGION)
-    assert result["skipped"] == 1
     assert result["layer"]["tags"] == ["Polygon"]
+    assert len(result["more_layers"]) == 1
+    extra = result["more_layers"][0]
+    assert extra["tags"] == ["Point"]
+    assert extra["name"] == result["layer"]["name"] + " (points)"
+    assert len(extra["data"]) == 1
+    assert result["objects"] == len(result["layer"]["data"]) + 1
+    assert_auggis_can_load(extra)
+
+
+def test_a_layer_of_one_geometry_has_no_more_layers():
+    result = convert.build_entry("Wind Farms", saved("polygons.json"), rules("legend_simple.json"), REGION)
+    assert result["more_layers"] == []
 
 
 def test_nothing_in_the_region_is_refused():
@@ -231,9 +243,9 @@ def test_a_layer_whose_first_shape_is_a_point_keeps_the_geometry_most_shapes_hav
     collection["features"].insert(0, point)
     result = convert.build_entry("Wind Farms", collection, rules("legend_simple.json"), REGION)
     assert result["layer"]["tags"] == ["Polygon"]
-    assert result["skipped"] == 1
-    assert result["geometry"] == ("polygons, the geometry most of the layer's shapes have; left out, because an "
-                                  + "AugGIS layer holds one geometry: 1 points")
+    assert result["skipped"] == 0
+    assert result["geometry"] == ("polygons; the layer mixed geometries, so these became layers of their own, "
+                                  + "because an AugGIS layer holds one geometry: 1 points")
     assert_auggis_can_load(result["layer"])
 
 

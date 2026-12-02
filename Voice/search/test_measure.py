@@ -205,3 +205,51 @@ def test_a_long_description_is_cut_at_a_sentence_end():
     short = measure.shortened(text.strip())
     assert len(short) <= measure.MAX_DESCRIPTION_CHARS + 2
     assert short.endswith("here. …")
+
+
+def test_area_says_what_shapes_cut_by_the_edge_measure_whole():
+    collection = {"type": "FeatureCollection", "features": [
+        square(1_000, 1_000, 1_000, "Inside"),
+        square(9_000, 1_000, 2_000, "Borssele"),
+    ]}
+    shapes = measure.shapes_in_region(collection, REGION)
+    result = measure.answer("area", "Wind Farms", shapes, "", [])
+    assert result["value"] == 3.0
+    assert result["line"].endswith("1 shape: Borssele reaches past the map's edge; measured whole, it is 5.00 km².")
+    assert "whole = " in result["working"]
+
+
+def test_area_wholly_inside_adds_nothing():
+    collection = {"type": "FeatureCollection", "features": [square(1_000, 1_000, 1_000, "Inside")]}
+    shapes = measure.shapes_in_region(collection, REGION)
+    result = measure.answer("area", "Wind Farms", shapes, "", [])
+    assert "edge" not in result["line"]
+    assert "whole" not in result["working"]
+
+
+def test_length_says_what_lines_cut_by_the_edge_measure_whole():
+    line = {"type": "Feature", "properties": {"name": "Cable"},
+            "geometry": {"type": "LineString", "coordinates": [[5_000, 5_000], [15_000, 5_000]]}}
+    shapes = measure.shapes_in_region({"type": "FeatureCollection", "features": [line]}, REGION)
+    result = measure.answer("length", "Cables", shapes, "", [])
+    assert result["value"] == 5.0
+    assert result["line"].endswith("measured whole, it is 10.0 km.")
+
+
+def test_a_table_layer_is_measured_on_the_shapes_it_came_with():
+    import asyncio
+    collection = {"type": "FeatureCollection", "features": [square(1_000, 1_000, 1_000, "Mine")]}
+    layer = {"source": "table", "name": "My Zones", "spoken": "My Zones", "geojson": collection}
+    assert measure.title_of(layer) == "My Zones"
+    assert asyncio.run(measure.collection_of(layer, REGION)) is collection
+    result = asyncio.run(measure.measure_layers("area", layer, None, REGION))
+    assert result["value"] == 1.0
+    assert result["line"].startswith("My Zones covers 1.00 km²")
+
+
+
+def test_placeholder_names_count_as_no_name():
+    assert measure.name_of({"name": "n/a"}) == ""
+    assert measure.name_of({"name": " N/A "}) == ""
+    assert measure.name_of({"name": "unknown"}) == ""
+    assert measure.name_of({"name": "KARINA"}) == "KARINA"
