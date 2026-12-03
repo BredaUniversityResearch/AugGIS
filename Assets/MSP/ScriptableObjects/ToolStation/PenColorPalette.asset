@@ -1,0 +1,29 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 7b91211440be1d349399f966e6fcf3d0, type: 3}
+  m_Name: PenColorPalette
+  m_EditorClassIdentifier: 
+  m_entries:
+  - m_name: Red
+    m_color: {r: 1, g: 0.015604695, b: 0, a: 1}
+  - m_name: Green
+    m_color: {r: 0.2258873, g: 1, b: 0, a: 1}
+  - m_name: Blue
+    m_color: {r: 0.0741353, g: 0, b: 1, a: 1}
+  - m_name: Black
+    m_color: {r: 0.03773582, g: 0.03773582, b: 0.03773582, a: 1}
+  - m_name: Magenta
+    m_color: {r: 1, g: 0, b: 0.9801798, a: 1}
+  - m_name: Yellow
+    m_color: {r: 1, g: 0.99442184, b: 0.007843137, a: 1}
+  - m_name: White
+    m_color: {r: 1, g: 1, b: 1, a: 1}

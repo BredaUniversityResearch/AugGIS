@@ -24,7 +24,7 @@ namespace MSP.Scripts.GisData
 		public const ushort DefaultPort = 50124;
 		private const string PortEnvironmentVariable = "MSPXRHttpPort";
 
-		private readonly ILayerPayloadProvider m_provider;
+		private readonly ILayerPayloadProvider[] m_providers;
 		private readonly GpkgLayerStore m_layerStore;
 		private readonly ushort m_port;
 		private WebserverLite m_server;
@@ -40,12 +40,20 @@ namespace MSP.Scripts.GisData
 
 		public bool TryGetManifest(int a_layerId, out JObject a_manifest)
 		{
-			return m_provider.TryGetManifest(a_layerId, out a_manifest);
+			foreach (ILayerPayloadProvider provider in m_providers)
+			{
+				if (provider.TryGetManifest(a_layerId, out a_manifest))
+				{
+					return true;
+				}
+			}
+			a_manifest = null;
+			return false;
 		}
 
-		public GisHttpServer(ILayerPayloadProvider a_provider, GpkgLayerStore a_layerStore, ushort a_port)
+		public GisHttpServer(ILayerPayloadProvider[] a_provider, GpkgLayerStore a_layerStore, ushort a_port)
 		{
-			m_provider = a_provider;
+			m_providers = a_provider;
 			m_layerStore = a_layerStore;
 			m_port = a_port;
 		}
@@ -110,15 +118,18 @@ namespace MSP.Scripts.GisData
 		{
 			try
 			{
-				if (!m_provider.TryGetDatasetInfo(out JObject datasetInfo))
+				foreach(ILayerPayloadProvider provider in m_providers)
 				{
-					await SendText(a_context, 404, "Dataset not found");
-					return;
+					if (provider.TryGetDatasetInfo(out JObject datasetInfo))
+					{
+						a_context.Response.StatusCode = 200;
+						a_context.Response.ContentType = "application/json";
+						await a_context.Response.Send(datasetInfo.ToString(Formatting.None));
+						return;
+					}
 				}
+				await SendText(a_context, 404, "Dataset not found");
 
-				a_context.Response.StatusCode = 200;
-				a_context.Response.ContentType = "application/json";
-				await a_context.Response.Send(datasetInfo.ToString(Formatting.None));
 			}
 			catch (Exception exception)
 			{
@@ -136,15 +147,18 @@ namespace MSP.Scripts.GisData
 					return;
 				}
 
-				if (!m_provider.TryGetManifest(layerId, out JObject manifest))
+				foreach(ILayerPayloadProvider provider in m_providers)
 				{
-					await SendText(a_context, 404, "Layer not found");
-					return;
+					if (provider.TryGetManifest(layerId, out JObject manifest))
+					{
+						a_context.Response.StatusCode = 200;
+						a_context.Response.ContentType = "application/json";
+						await a_context.Response.Send(manifest.ToString(Formatting.None));
+						return;
+					}
 				}
 
-				a_context.Response.StatusCode = 200;
-				a_context.Response.ContentType = "application/json";
-				await a_context.Response.Send(manifest.ToString(Formatting.None));
+				await SendText(a_context, 404, "Layer not found");
 			}
 			catch (Exception exception)
 			{
@@ -163,15 +177,23 @@ namespace MSP.Scripts.GisData
 				}
 
 				string assetKey = a_context.Request.Url.Parameters["key"];
-				if (string.IsNullOrEmpty(assetKey) || !m_provider.TryGetAsset(layerId, assetKey, out LayerAsset asset))
+
+				if (string.IsNullOrEmpty(assetKey))
 				{
 					await SendText(a_context, 404, "Asset not found");
 					return;
 				}
-
-				a_context.Response.StatusCode = 200;
-				a_context.Response.ContentType = asset.ContentType;
-				await a_context.Response.Send(asset.Bytes);
+				foreach(ILayerPayloadProvider provider in m_providers)
+				{
+					if (provider.TryGetAsset(layerId, assetKey, out LayerAsset asset))
+					{
+						a_context.Response.StatusCode = 200;
+						a_context.Response.ContentType = asset.ContentType;
+						await a_context.Response.Send(asset.Bytes);
+						return;
+					}
+				}
+				await SendText(a_context, 404, "Asset not found");		
 			}
 			catch (Exception exception)
 			{
@@ -184,7 +206,7 @@ namespace MSP.Scripts.GisData
 		{
 			try
 			{
-				JObject summary = await LayerUploadReceiver.ReceiveAsync(a_context, m_maxUploadBytes, m_provider, m_layerStore);
+				JObject summary = await LayerUploadReceiver.ReceiveAsync(a_context, m_maxUploadBytes, m_providers[0], m_layerStore);
 
 				//The database write is complete here, so clients can fetch the layer once it is announced
 				bool stored = summary.Value<bool>("stored");

@@ -69,6 +69,10 @@ public class WorldManager : NetworkBehaviour
 
 	[SerializeField]
 	[Required]
+	private PenColorPalette m_penColorPalette;
+
+	[SerializeField]
+	[Required]
 	private ToolPrefabRegistry m_toolPrefabRegistry;
 	public ToolPrefabRegistry ToolPrefabRegistry => m_toolPrefabRegistry;
 
@@ -130,7 +134,12 @@ public class WorldManager : NetworkBehaviour
 			m_gisDatabaseService.Open();
 
 			m_layerStore = new GpkgLayerStore(m_gisDatabaseService.DatabasePath);
-			m_gisHttpServer = new GisHttpServer(new SqliteLayerPayloadProvider(m_gisDatabaseService.DatabasePath), m_layerStore, GisHttpServer.ResolvePort());
+			m_gisHttpServer = new GisHttpServer(
+				new ILayerPayloadProvider[] {new SqliteLayerPayloadProvider(m_gisDatabaseService.DatabasePath),
+				new DrawingLayerPayloadProvider(m_lineDrawingSet, m_penColorPalette),
+				new PlaceableLayerPayloadProvider(m_mapPawnSet, m_mapToolSet)},
+				m_layerStore,
+				GisHttpServer.ResolvePort());
 			m_gisHttpServer.Start();
 			//default region coords if none is set in enviorment variables
 			//Small sample
@@ -149,7 +158,13 @@ public class WorldManager : NetworkBehaviour
 			if (!string.IsNullOrEmpty(json))
 			{
 				regionCoords = JsonConvert.DeserializeObject<RegionCoords>(json);
+				Debug.Log($"[WorldManager] Region from IMMERSIVE_SESSION_REGION_COORDS: {json}");
 			}
+			else
+			{
+				Debug.Log("[WorldManager] IMMERSIVE_SESSION_REGION_COORDS not set, using the built-in default region");
+			}
+			Debug.Log($"[WorldManager] Region coords: bottomLeft=({regionCoords.BottomLeftX}, {regionCoords.BottomLeftY}) topRight=({regionCoords.TopRightX}, {regionCoords.TopRightY})");
 
 			bottomLeftMapCoordinates.Value = new Vector2(regionCoords.BottomLeftX, regionCoords.BottomLeftY);
 			topRightMapCoordinates.Value = new Vector2(regionCoords.TopRightX, regionCoords.TopRightY);
@@ -169,6 +184,7 @@ public class WorldManager : NetworkBehaviour
 
 			if(configUrlLaunchArgument != string.Empty)
 			{
+				Debug.Log($"[WorldManager] Host data source: zip file from configUrl launch argument: {configUrlLaunchArgument}");
 				LoadHostDataset(MspChallengeZipDataSource.FromFilePath(configUrlLaunchArgument));
 			}
 			else
@@ -176,10 +192,13 @@ public class WorldManager : NetworkBehaviour
 				string serverBaseURL = Utils.GetEnvironmentVariable("MSP_CHALLENGE_API_BASE_URL_FOR_SERVER") ?? string.Format(DEFAULT_BASE_URL_FORMAT, DEFAULT_SESSION_ID);
 				if(m_loadConfigFromLocalFile)
 				{
+					Debug.Log($"[WorldManager] Host data source: zip file in application folder: {m_zipDataLoader.FileName}");
 					LoadHostDataset(MspChallengeZipDataSource.FromApplicationFolder(m_zipDataLoader.FileName));
 				}
 				else
 				{
+					bool urlFromEnv = Utils.GetEnvironmentVariable("MSP_CHALLENGE_API_BASE_URL_FOR_SERVER") != null;
+					Debug.Log($"[WorldManager] Host data source: web, base URL {serverBaseURL} ({(urlFromEnv ? "from MSP_CHALLENGE_API_BASE_URL_FOR_SERVER" : "built-in default")})");
 					LoadHostDataset(MspChallengeZipDataSource.FromWeb(serverBaseURL, regionCoords));
 				}
 			}

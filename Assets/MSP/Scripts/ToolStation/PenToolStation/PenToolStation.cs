@@ -1,10 +1,13 @@
+using Sirenix.OdinInspector;
 using UnityEngine;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
 
 public class PenToolStation : ToolStation
 {
 	[SerializeField]
-	private Color[] m_colorEntries;
+	[Required]
+	private PenColorPalette m_colorPalette;
+	public PenColorPalette ColorPalette => m_colorPalette;
 
 	[SerializeField]
 	private float[] m_thicknessEntries;
