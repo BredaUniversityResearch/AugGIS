@@ -817,7 +817,7 @@ MonoBehaviour:
   m_touchDistance: 0.012
   m_releaseDistance: 0.025
   m_holdDuration: 1
-  m_ringWorldSize: 1
+  m_ringWorldSize: 0.0002
 --- !u!1 &1651195800558908636
 GameObject:
   m_ObjectHideFlags: 0
@@ -2072,7 +2072,7 @@ RectTransform:
   m_GameObject: {fileID: 5185370687608625048}
   m_LocalRotation: {x: -0, y: -0, z: -0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
-  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_LocalScale: {x: 0.0001, y: 0.0001, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
   - {fileID: 6527506601919604659}
@@ -2081,7 +2081,7 @@ RectTransform:
   m_AnchorMin: {x: 0, y: 0}
   m_AnchorMax: {x: 0, y: 0}
   m_AnchoredPosition: {x: 568.5, y: 623}
-  m_SizeDelta: {x: 1137, y: 1246}
+  m_SizeDelta: {x: 1000, y: 1000}
   m_Pivot: {x: 0.5, y: 0.5}
 --- !u!223 &8830697469177345553
 Canvas:
