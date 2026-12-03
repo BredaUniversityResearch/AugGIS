@@ -721,7 +721,7 @@ def graded_types(shapes: list[Shape], key: str, classes: int, method: str) -> li
         upper = breaks[index]
         title = key + " " + number_words(lower) + " to " + number_words(upper)
         planned.append({"title": title, "condition": (CLASS_KEY, str(index + 1)),
-                        "colours": colours.one_colour(colour, "class " + str(index + 1) + " of " + str(classes))})
+                        "colours": colours.one_colour(colour)})
         lower = upper
     return planned
 
@@ -738,7 +738,7 @@ def text_types(shapes: list[Shape], key: str) -> list[dict]:
     planned = []
     for index, value in enumerate(ordered[:len(colours.SPARE_COLOURS)]):
         colour = colours.SPARE_COLOURS[index]
-        planned.append({"title": value, "condition": (key, value), "colours": colours.one_colour(colour, colours.FROM_SPARE)})
+        planned.append({"title": value, "condition": (key, value), "colours": colours.one_colour(colour)})
     return planned
 
 

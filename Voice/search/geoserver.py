@@ -1,8 +1,8 @@
 """Download one layer of the team's GeoServer for a region, as an AugGIS layer entry.
 
-The layer list names the GeoServer's 494 layers from its tile-cache list, which does not say
-what each one is, so they are all "unknown" there. Asking all 494 at start would be 494
-requests; instead the one layer picked is asked at download time, with one WMS DescribeLayer:
+The layer list names every GeoServer layer from its tile-cache list, which does not say
+what each one is, so they are all "unknown" there. Asking them all at start would be one
+request per layer; instead the one layer picked is asked at download time, with one WMS DescribeLayer:
 
     {"layerDescriptions": [{"layerName": "northsee:NS_Pipelines", "owsType": "WFS",
                             "typeName": "northsee:NS_Pipelines", ...}]}
@@ -22,9 +22,8 @@ set. The login is only ever sent to the GeoServer's own address: the addresses i
 DescribeLayer answer are not used.
 
 The team GeoServer does not draw its layers with MSP's colours, which MSP keeps in its own
-config files. Of its 164 northsee layers, 111 gave a legend: 69 use GeoServer's default
-style (one rule, no filter) and 6 its generic style, which picks a colour by geometry (grey
-polygons, blue lines, red squares) (counted 2026-10-28).
+config files. Many of its layers use GeoServer's default style (one rule, no filter) or its
+generic style, which colours by geometry (grey polygons, blue lines, red squares).
 """
 
 import os

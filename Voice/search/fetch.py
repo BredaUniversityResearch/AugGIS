@@ -29,7 +29,7 @@ from refused import Refused
 # A whole layer can be many megabytes, so the read is allowed to take minutes.
 TIMEOUT = httpx.Timeout(300, connect=20)
 
-# How many members are downloaded at once. Some groups have 27 members on one server.
+# How many members are downloaded at once. Some groups have dozens of members on one server.
 AT_ONCE = 4
 
 JAVA_EXCEPTION_NAME = re.compile(r"^[\w.]+Exception: ")
@@ -72,7 +72,7 @@ async def get_shapes(client: httpx.AsyncClient, layer: dict, title: str, region:
 
     The region's projection is written "EPSG:3035", which GeoServer reads easting first.
     The "urn:ogc:def:crs:EPSG::3035" spelling would swap the two numbers of every point.
-    The same request works on EMODnet and on the team GeoServer (checked 2026-10-27).
+    The same request works on EMODnet and on the team GeoServer.
 
     Raises:
         Refused: 504 when the server is too slow, 502 when it cannot be reached, refuses the

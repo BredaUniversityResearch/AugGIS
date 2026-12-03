@@ -23,7 +23,7 @@ in degrees (WGS84), or None. `box_from` says where it came from: "layer" (the se
 "sea" (SEA_BOXES, for a GeoServer layer whose own box is a placeholder) or "".
 
 No login is needed. The GeoServer list is its tile-cache list (WMTS), which is public and is
-the only list that names all of its layers; its WMS, WFS and WCS lists show 6 of them.
+the only list that names all of its layers; its WMS, WFS and WCS lists show only a few.
 """
 
 import asyncio
@@ -43,7 +43,7 @@ SERVER_DEADLINE_S = 120
 
 GEOSERVER_LIST = "https://geo.mspchallenge.info/geoserver/gwc/service/wmts?REQUEST=GetCapabilities"
 
-# EMODnet is 7 map servers, one per theme, with no shared list.
+# EMODnet is one map server per theme, with no shared list.
 EMODNET_SERVERS = {
     "Human activities": "https://ows.emodnet-humanactivities.eu/wms",
     "Bathymetry": "https://ows.emodnet-bathymetry.eu/wms",
@@ -69,7 +69,7 @@ REGIONS = {
 }
 
 # The rough area of each MSP sea, in degrees: [west, south, east, north]. Used for a GeoServer
-# layer whose own box is the placeholder 0 0 / -1 -1 (194 of the 494 on 2026-10-28). Drawn by
+# layer whose own box is the placeholder 0 0 / -1 -1. Drawn by
 # hand around each sea, so they are approximate; the demo workspaces have none.
 SEA_BOXES = {
     "northsee": [-4.5, 50.5, 12.0, 62.0],
@@ -129,7 +129,7 @@ async def fetch(client: httpx.AsyncClient, url: str, marker: str = "<Layer",
 def speakable(name: str, title: str) -> str:
     """Turn a layer's title into what a person would say for it.
 
-    141 of the 164 North Sea titles are "Generated Layer - NS_Wind_Farms_Implemented" or the
+    Most GeoServer titles are "Generated Layer - NS_Wind_Farms_Implemented" or the
     bare machine name. Those become "Wind Farms Implemented". A title that is already
     written for people is kept as it is.
 
@@ -249,8 +249,8 @@ async def geoserver_layers(client: httpx.AsyncClient) -> list[dict]:
 def wfs_address(wms_url: str) -> str:
     """An EMODnet server's shape (WFS) address: its picture address with /wms swapped for /wfs.
 
-    Checked on the 6 EMODnet servers that answer: each serves WFS at that path. For Physics
-    that needs the direct address in EMODNET_SERVERS, not the one that redirects.
+    Every EMODnet server serves WFS at that path; Physics only at the direct address in
+    EMODNET_SERVERS, not the one that redirects.
     """
     return wms_url[:-len("/wms")] + "/wfs"
 
@@ -436,7 +436,7 @@ async def within_deadline(job, server: str) -> list[dict]:
 
 
 async def load_catalogue() -> tuple[list[dict], dict]:
-    """Ask all 8 servers for their layers at once, and save the result.
+    """Ask every server for its layers at once, and save the result.
 
     A server that does not answer keeps the layers it had in the list saved last time, so
     one server being down at start does not drop its layers from the search.

@@ -16,9 +16,7 @@ and what was found in the online layer catalogue.
     200 -> {
       "transcript": "hide bathymetry and find wind farms",
       "operations": [{"action": "hide", "layers": ["Bathymetry"]}],
-      "picks": {"geoserver": [{"id": "G129", "spoken": "Wind Farms", "group": "Baltic Sea",
-                               "name": "balticline:BS_Wind_Farms", "meaning": 0.835}, ...],
-                "emodnet": [...]},
+      "picks": {"geoserver": [{"id": "G129", "spoken": "Wind Farms", ...}, ...], "emodnet": [...]},
       "reply": "I hid Bathymetry and found wind farm layers for the Baltic Sea ...",
       "kind": "done",
       "turn": 4,
@@ -37,16 +35,10 @@ and what was found in the online layer catalogue.
     "understood"), "confirm" (nothing changed, the change waits for a yes or no), "confirmed",
     "cancelled", "clarify" (a question back, with "choices"), "undone", "measured" or "failed".
     A measure ("how much of the wind farms lies in Natura 2000") changes nothing on the map:
-        "measures": [{"ok": true, "op": "overlap", "a": "Wind Farms (Polygons)", "b": "Natura 2000",
-                      "value": 55.62, "unit": "km²", "line": "55.62 km² of ...", "details": [...],
-                      "took_ms": 1200}]
+        "measures": [{"ok": true, "op": "overlap", "value": 55.62, "unit": "km²", "line": "...", ...}]
 
-    A sentence such as "download the first one" downloads one layer a search found, here on
-    the helper, and throws it away. "downloads" then holds its result, counts and one line:
-        [{"ok": true, "source": "emodnet", "name": "windfarmspoly", "title": "Wind Farms (Polygons)",
-          "kind": "shapes", "features": 48, "objects": 51,
-          "line": "Wind Farms (Polygons) (Human Activities, EMODnet) downloads: 48 shapes, 51 objects. Putting downloaded layers on the map is coming soon.",
-          "took_ms": 900}]
+    A download puts one found layer's shapes on the session host's map; "downloads" holds its result line:
+        [{"ok": true, "source": "emodnet", "name": "windfarmspoly", "kind": "shapes", "line": "...", ...}]
     and "reply" is that line. A refusal is "ok": false with its sentence as the line. The
     download's time is in timings_ms "download", not in "llm".
 
@@ -84,11 +76,6 @@ import session_api
 
 WHISPER_URL = os.getenv("WHISPER_URL", "http://whisper:9000")
 LLM_URL = os.getenv("LLM_URL", "http://llm:11434")
-
-# Spellings of "off" accepted for the trim field. Callers write booleans differently and
-# a form field is always text, so a service that accepts only one spelling treats the
-# rest as "on" without saying so.
-FALSE_WORDS = ("0", "false", "off", "no")
 
 # A download can take minutes for a big layer; the search service allows 5 for EMODnet.
 PASS_ON_TIMEOUT = 330
@@ -172,11 +159,10 @@ async def health():
 
 @app.post("/voice")
 async def voice(
-    layers: str = Form("[]"),
+    layers: str = Form(""),
     conversation_state: str = Form("{}", alias="conversation"),
     audio: UploadFile | None = File(None),
     text: str = Form(""),
-    trim: str = Form("true"),
     region: str = Form(""),
     shown: str = Form(""),
     mode: str = Form("group"),
@@ -184,45 +170,20 @@ async def voice(
     session_host: str = Form(""),
     table: str = Form("[]"),
 ):
-    """Take one spoken sentence and answer with what to do on the map and what was found.
-
-    The language model decides whether the sentence asks to show or hide layers that are on
-    the map, to search the online catalogue, or both.
-
-    Args:
-        layers: JSON array of the names of the layers in the caller's session.
-        conversation_state: The "state" of the previous answer, as JSON, or {} to start a conversation.
-        audio: The WAV file, 16 kHz mono PCM. Leave out to send text instead.
-        text: The sentence as text, used when there is no audio.
-        trim: "false", "0", "off" or "no" turns Whisper's silence filter off.
-        region: "minx,miny,maxx,maxy" in EPSG:3035, the region a download is for. Empty
-            means the Belgian coast box. An unreadable one refuses only a download, as a
-            result with "ok" false; the rest of the sentence still works.
-        shown: JSON array of the names of the layers that are on right now, so a change can be
-            undone to the real earlier state. Empty means not sent.
-        mode: "group" (the session's shared chat, which may change the map) or "private" (questions only).
-        speaker: Who is speaking, such as "Headset 2", shown to the others in the group chat.
-        session_host: The session host's IP; the helper puts downloaded layers on its map and reads the table's
-            layers from its layer API (port 50124). Empty: only host.docker.internal is tried.
-        table: JSON array [{"id": 3, "name": "Wind Farms"}, ...] of the layers on the table with their ids
-            in the host's database, so a measure can use their own data.
-
-    Returns:
-        The transcript, the operations to apply to the map, the catalogue layers found per
-        server, the reply to show, the result of a download, the conversation to send back
-        next time, and timings.
-        400 if layers, conversation or both audio and text are wrong, 503 if speech-to-text,
-        the language model or the search did not answer. A 503 after speech-to-text still
-        carries the transcript. A download that fails is never an error of /voice.
-    """
+    """Take one spoken sentence and answer with what to do on the map and what was found."""
     started = time.perf_counter()
 
-    try:
-        map_layers = json.loads(layers)
-    except ValueError:
-        map_layers = None
-    if not isinstance(map_layers, list) or not all(isinstance(x, str) for x in map_layers):
-        return JSONResponse({"error": "layers must be a JSON array of strings"}, status_code=400)
+    session = session_api.parse_session(session_host, table)
+
+    if layers.strip():
+        try:
+            map_layers = json.loads(layers)
+        except ValueError:
+            map_layers = None
+        if not isinstance(map_layers, list) or not all(isinstance(x, str) for x in map_layers):
+            return JSONResponse({"error": "layers must be a JSON array of strings"}, status_code=400)
+    else:
+        map_layers = [entry["name"] for entry in session["table"] if not entry.get("scene")]
 
     shown_layers = None
     if shown.strip():
@@ -232,6 +193,8 @@ async def voice(
             shown_layers = None
         if not isinstance(shown_layers, list) or not all(isinstance(x, str) for x in shown_layers):
             return JSONResponse({"error": "shown must be a JSON array of strings"}, status_code=400)
+    elif any("shown" in entry for entry in session["table"]):
+        shown_layers = [entry["name"] for entry in session["table"] if entry.get("shown")]
 
     try:
         state = json.loads(conversation_state)
@@ -252,10 +215,9 @@ async def voice(
 
     if audio is not None:
         expected = checks.whisper_words(map_layers, conversation.load_voice_prompt()["whisper_vocabulary"])
-        vad = str(trim).strip().lower() not in FALSE_WORDS
         stage = time.perf_counter()
         try:
-            heard = await transcribe(await audio.read(), audio.filename or "a.wav", expected, vad)
+            heard = await transcribe(await audio.read(), audio.filename or "a.wav", expected, True)
         except Exception as exc:
             log.exception("whisper failed")
             return JSONResponse({"error": f"speech-to-text unavailable: {exc}"}, status_code=503)
@@ -293,8 +255,7 @@ async def voice(
     stage = time.perf_counter()
     try:
         result = await conversation.turn(transcript, map_layers, state, download_region, region_problem,
-                                         shown_layers, mode.strip().lower(), speaker.strip(),
-                                         session_api.parse_session(session_host, table))
+                                         shown_layers, mode.strip().lower(), speaker.strip(), session)
     except Exception as exc:
         log.exception("conversation failed")
         return JSONResponse({"error": f"language model or search unavailable: {exc}", "transcript": transcript},
@@ -379,23 +340,3 @@ async def search(request: Request):
 async def download(request: Request):
     """The search service's POST /download, on this address."""
     return await pass_on("/download", request)
-
-
-@app.post("/export")
-async def export(session_host: str = Form(""), table: str = Form("[]")):
-    """Write every layer on the table, read from the session host's layer API, into Voice/exports/.
-
-    Takes the same session_host and table as /voice. Answers {"folder", "layers", "skipped", "line"}, or 502
-    with {"error", "line"} when the host does not answer.
-    """
-    session = session_api.parse_session(session_host, table)
-    if not session["table"]:
-        line = "Nothing to export: the headset sent no layers on the table."
-        return JSONResponse({"error": line, "line": line}, status_code=400)
-    try:
-        result = await session_api.export_table(session)
-    except session_api.HostUnreachable as exc:
-        line = "Nothing exported: " + str(exc) + "."
-        return JSONResponse({"error": line, "line": line}, status_code=502)
-    log.info("export: %s", result["line"])
-    return result

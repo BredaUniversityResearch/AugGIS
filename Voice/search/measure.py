@@ -273,6 +273,8 @@ def answer(op: str, a_title: str, a_shapes: list[Shape], b_title: str, b_shapes:
                 + str(len(touching))}
 
     if op == "distance":
+        if a_title == b_title:
+            return distance_within(a_title, a_shapes)
         b_all = whole(b_shapes)
         nearest_a = a_shapes[0]
         nearest_m = nearest_a.geometry.distance(b_all)
@@ -547,6 +549,40 @@ def pair_text(pair: list[str]) -> str:
     if len(pair) == 1:
         return ", at " + pair[0]
     return ""
+
+
+def distance_within(title: str, shapes: list[Shape]) -> dict:
+    """How far apart the shapes of one layer are: the average gap over every pair, and the closest pair.
+
+    Raises:
+        Refused: 422 when the layer has only one shape on the map's area, so there is no pair.
+    """
+    if len(shapes) < 2:
+        raise Refused(422, "Only 1 shape of " + title + " lies on the map's area, so there is no distance between its shapes.")
+    total_m = 0.0
+    pairs = 0
+    closest_m = None
+    closest = (shapes[0], shapes[1])
+    for first_index in range(len(shapes)):
+        for second_index in range(first_index + 1, len(shapes)):
+            first = shapes[first_index]
+            second = shapes[second_index]
+            metres = first.geometry.distance(second.geometry)
+            total_m = total_m + metres
+            pairs = pairs + 1
+            if closest_m is None or metres < closest_m:
+                closest_m = metres
+                closest = (first, second)
+    average = round(total_m / pairs)
+    nearest = round(closest_m)
+    pair = names_of_pair(closest[0], closest[1])
+    working = ("p = pairs of shapes of " + title + " on the map = " + str(pairs) + "\n"
+               + "average = sum of the straight gaps of every pair, edge to edge, ÷ p = "
+               + format(round(total_m), ",") + " ÷ " + str(pairs) + " = " + format(average, ",") + " m\n"
+               + "closest = the smallest of those gaps = " + format(nearest, ",") + " m")
+    line = ("The " + str(len(shapes)) + " shapes of " + title + " are on average " + distance_words(average)
+            + " apart, edge to edge; the closest two are " + distance_words(nearest) + " apart" + pair_text(pair) + ".")
+    return {"value": average, "unit": "m", "details": pair, "line": line, "working": working}
 
 
 def distance_words(metres: int) -> str:

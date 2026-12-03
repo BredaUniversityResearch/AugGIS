@@ -18,9 +18,8 @@ headset's layer probe shows for an object, the way MSP names a type after its me
 An AugGIS vector layer is one geometry, so a group that mixes them gives one: the geometry
 most of the group's objects have. When that is lines, polygons are kept as their outlines,
 which are lines; anything else of another geometry is left out, and the answer names each
-member it came from and how many objects it lost. Of the 87 EMODnet groups with shapes, 31
-mix geometries, mostly polygons with points (counted 2026-10-26 from each member's
-DescribeFeatureType; all 31 are on Geology and Seabed habitats).
+member it came from and how many objects it lost. Many EMODnet groups, on Geology and Seabed
+habitats, mix geometries, mostly polygons with points.
 
 Two members whose legends give the same colour would look like one, so a member whose colour
 an earlier member already has gets the next spare colour instead (red, green, blue, ...).
@@ -32,7 +31,7 @@ emodnet.py, a team GeoServer group's from its DescribeLayer by geoserver.py.
 """
 
 import convert
-from colours import FROM_SPARE, SPARE_COLOURS, one_colour, rule_colours, rules_for_geometry, source_note, type_entry
+from colours import SPARE_COLOURS, one_colour, rule_colours, rules_for_geometry, type_entry
 from refused import Refused
 
 # Shared with a single layer that mixes geometries (convert.build_entry).
@@ -123,7 +122,7 @@ def member_colours(rules: list[dict], position: int) -> tuple[dict, int]:
 
 def spare_colours(position: int) -> dict:
     """One of the spare colours, picked by a count, as {"polygon", "line", "point"}."""
-    return one_colour(SPARE_COLOURS[position % len(SPARE_COLOURS)], FROM_SPARE)
+    return one_colour(SPARE_COLOURS[position % len(SPARE_COLOURS)])
 
 
 def outlines(points: list, gaps: list) -> list[tuple[list, list]]:
@@ -159,48 +158,8 @@ def member_objects(collection: dict, region: list[float]) -> tuple[dict[str, lis
     return by_tag, left_out
 
 
-def unused_spare(next_spare: int, used_colours: set[str], field: str) -> tuple[dict, int]:
-    """The first spare colour from next_spare on that no earlier member draws in.
-
-    Args:
-        next_spare: Which spare colour to try first.
-        used_colours: The "#RRGGBB" colours the earlier members draw in.
-        field: Which of a member's colours shows: "polygon", "line" or "point".
-
-    Returns:
-        The colours, and which spare colour to try first next time. When every spare colour
-        is taken, the one at next_spare is used anyway.
-    """
-    for attempt in range(len(SPARE_COLOURS)):
-        colours = spare_colours(next_spare + attempt)
-        if colours[field][:7] not in used_colours:
-            return colours, next_spare + attempt + 1
-    return spare_colours(next_spare), next_spare + 1
-
-
 def build_group_entry(title: str, members: list[dict], region: list[float], source: str = "emodnet") -> dict:
-    """Merge the downloaded members of a group into one AugGIS vector layer entry.
-
-    Args:
-        title: The group's name, used for the entry's name.
-        members: [{"name", "title", "rules", "collection"}], each member's legend and the
-            GeoJSON FeatureCollection its WFS sent.
-        region: [minx, miny, maxx, maxy] in EPSG:3035.
-        source: "emodnet" or "geoserver", which the name ends with.
-
-    Returns:
-        {"layer", "features", "objects", "skipped", "colours", "colour_sources", "geometry",
-         "members": [{"name", "title", "features", "objects", "outlines", "other_geometry",
-                      "left_out", "matched"}],
-         "left_out_geometry": [{"name", "title", "geometry", "objects"}], "held_back"}
-        where "skipped" counts every shape or part not in the entry, "geometry" says which
-        geometry the entry has and names the members whose objects of another geometry were
-        left out, "left_out_geometry" lists those members one by one, and "held_back" names
-        each member whose server sent fewer shapes than it matched ("" when none did).
-
-    Raises:
-        Refused: When nothing of any member lies in the region.
-    """
+    """Merge the downloaded members of a group into one AugGIS vector layer entry."""
     collected = []
     counts: dict[str, int] = {}
     for member in members:
@@ -215,14 +174,10 @@ def build_group_entry(title: str, members: list[dict], region: list[float], sour
                       + " of its layers were asked).")
 
     types = []
-    colour_sources = []
     data = []
     reports = []
     left_out_geometry = []
     several_rules = 0
-    repeated_colours = 0
-    next_spare = 0
-    used_colours = set()
     held_back = []
     total_features = 0
     total_skipped = 0
@@ -268,14 +223,8 @@ def build_group_entry(title: str, members: list[dict], region: list[float], sour
         colours, drawing_rules = member_colours(rules, position)
         if drawing_rules > 1:
             several_rules += 1
-        field = COLOUR_FIELDS[tag]
-        if colours[field][:7] in used_colours:
-            colours, next_spare = unused_spare(next_spare, used_colours, field)
-            repeated_colours += 1
-        used_colours.add(colours[field][:7])
         index = len(types)
         types.append(type_entry(index, member["title"], colours))
-        colour_sources.append(source_note(member["title"], colours))
         for points, gaps, properties in kept:
             values = convert.metadata(properties)
             values["member"] = member["title"]
@@ -286,14 +235,11 @@ def build_group_entry(title: str, members: list[dict], region: list[float], sour
     if several_rules:
         colours_text = (colours_text + "; " + str(several_rules) + " member(s) have several legend rules "
                         + "and are drawn in their first rule's colour, to keep one type per member")
-    if repeated_colours:
-        colours_text = (colours_text + "; " + str(repeated_colours) + " member(s) had the same colour as an "
-                        + "earlier member and got a spare colour instead")
 
     name = convert.layer_name(title, source)
     layer = {"name": name, "short": name, "tags": [tag], "types": types, "data": data}
     return {"layer": layer, "features": total_features, "objects": len(data), "skipped": total_skipped,
-            "colours": colours_text, "colour_sources": colour_sources, "geometry": geometry, "members": reports,
+            "colours": colours_text, "geometry": geometry, "members": reports,
             "left_out_geometry": left_out_geometry, "held_back": " ".join(held_back)}
 
 

@@ -4,21 +4,16 @@ While the helper and the session share a network, the helper calls the host dire
 
     await upload_layer(session, entry)          a downloaded layer -> POST /layers, added for every headset
     await table_geojson(session, "Wind Farms")  a layer on the table -> GET /layers/{id}, as GeoJSON
-    await export_table(session)                 every layer on the table -> files in EXPORT_DIR
+    await layer_names(session)                  all layer names on the host -> GET /layers
 
-"session" is what the headset sends with each sentence: {"host": "192.168.1.20", "table": [{"id": 3,
-"name": "Wind Farms", "types": [{"name": "Planned", "colour": "#FF0400"}, ...]}, ...]}. When the helper runs in Docker on the host itself, the host's own address
-may not answer from inside the container, so host.docker.internal is tried next.
-
-A helper that runs remotely, behind a venue's router, cannot reach the host; then the host would have to
-pull from the helper instead. Nothing in the session waits on these calls.
+"session" is what the host sends with each sentence: {"host": "192.168.1.20", "table": [{"id": 3,
+"name": "Wind Farms", "shown": true, "types": [{"name": "Planned", "colour": "#FF0400"}, ...]}, ...]}.
+When the helper runs in Docker on the host itself, host.docker.internal is tried if the given IP refuses connection.
 """
 
 import ipaddress
 import json
 import os
-import re
-import time
 
 import httpx
 
@@ -27,17 +22,9 @@ import on_map
 
 HOST_PORT = int(os.getenv("SESSION_HOST_PORT", "50124"))
 DOCKER_HOST = os.getenv("SESSION_HOST_FALLBACK", "host.docker.internal")
-EXPORT_DIR = os.getenv("EXPORT_DIR", "/exports")
-# A host that is not there fails within the connect limit, so the next address is tried quickly; a big upload
-# still gets the full time.
 TIMEOUT = httpx.Timeout(30, connect=3)
 DOWNLOADED_TAG = "Downloaded"
 GEOMETRY_TAGS = ("Polygon", "Line", "Point")
-
-
-# Layers added after the headset's list was sent are found by asking the host for the ids after the list's last one;
-# the host numbers layers in order, so the first id it does not have ends the search. This caps a runaway search.
-MAX_NEW_LAYERS = 100
 
 
 class HostUnreachable(Exception):
@@ -49,7 +36,7 @@ def empty_session() -> dict:
 
 
 def parse_session(host: str, table: str) -> dict:
-    """The session as the headset sent it; a missing or unreadable table is an empty one."""
+    """The session as the host sent it; a missing or unreadable table is an empty one."""
     session = empty_session()
     if is_session_address(host.strip()):
         session["host"] = host.strip()
@@ -66,15 +53,21 @@ def parse_session(host: str, table: str) -> dict:
             continue
         layer_id = entry.get("id")
         name = entry.get("name")
-        if isinstance(layer_id, int) and isinstance(name, str) and name.strip():
-            session["table"].append({"id": layer_id, "name": name.strip(), "types": parse_types(entry.get("types"))})
+        if not isinstance(layer_id, int) or isinstance(layer_id, bool):
+            continue
+        if not isinstance(name, str) or not name.strip():
+            continue
+        parsed = {"id": layer_id, "name": name.strip(), "types": parse_types(entry.get("types"))}
+        if isinstance(entry.get("shown"), bool):
+            parsed["shown"] = entry["shown"]
+        if layer_id < 0 or entry.get("scene") is True:
+            parsed["scene"] = True
+        session["table"].append(parsed)
     return session
 
 
 def parse_types(raw) -> list[dict]:
-    """A table layer's types as the headset sent them, [{"name": "Planned", "colour": "#FF0400", "fields": {...}}, ...];
-    the colour is "" when the type has none, and "fields" (every colour field, for an exact undo) is left out when
-    it is missing or unreadable. Anything else unreadable is left out."""
+    """A table layer's types, [{"name": "Planned", "colour": "#FF0400", "fields": {...}}, ...]."""
     types = []
     if not isinstance(raw, list):
         return types
@@ -96,8 +89,7 @@ def parse_types(raw) -> list[dict]:
 
 
 def is_session_address(host: str) -> bool:
-    """Whether host is an address a session host can have: a private, link-local or loopback IP. Anything else
-    (a public address, a name) is ignored, so a request cannot make the helper call out to any server it names."""
+    """Whether host is a private, link-local or loopback IP."""
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -106,7 +98,7 @@ def is_session_address(host: str) -> bool:
 
 
 def addresses(host: str) -> list[str]:
-    """The base URLs to try, in order: the address the headset gave, then the Docker host."""
+    """The base URLs to try, in order: the given host address, then the Docker host."""
     bases = []
     if host:
         bases.append(f"http://{host}:{HOST_PORT}")
@@ -117,18 +109,23 @@ def addresses(host: str) -> list[str]:
 
 
 async def host_request(session: dict, method: str, path: str, **kwargs) -> httpx.Response:
-    """One request to the host's layer API, on the first address that answers.
+    """One request to the host's layer API.
 
-    Raises:
-        HostUnreachable: When no address answered at all. An answer with an error status is returned.
+    Non-GET writes only try the fallback address on a ConnectError (nothing was sent), never on a
+    timeout or read error where the host may already have stored the layer.
     """
+    is_read = method.upper() == "GET"
     problems = []
     async with httpx.AsyncClient(timeout=TIMEOUT) as client:
         for base in addresses(session["host"]):
             try:
                 return await client.request(method, base + path, **kwargs)
+            except httpx.ConnectError as exc:
+                problems.append(base + " (" + type(exc).__name__ + ")")
             except httpx.HTTPError as exc:
                 problems.append(base + " (" + type(exc).__name__ + ")")
+                if not is_read:
+                    break
     raise HostUnreachable("the session host's layer API did not answer at " + ", ".join(problems))
 
 
@@ -141,23 +138,30 @@ def table_id(session: dict, name: str) -> int | None:
 
 
 async def layer_names(session: dict) -> set[str]:
-    """The lower-case names of every layer the host holds: the headset's list, plus the layers added since,
-    read from the host itself. A host that does not answer leaves just the headset's list."""
+    """The lower-case names of every layer the host holds: the table list plus GET /layers."""
     names = set()
-    last_id = -1
     for entry in session["table"]:
         names.add(entry["name"].lower())
-        if entry["id"] > last_id:
-            last_id = entry["id"]
-    for layer_id in range(last_id + 1, last_id + 1 + MAX_NEW_LAYERS):
-        try:
-            manifest = await manifest_of(session, layer_id)
-        except (HostUnreachable, ValueError):
-            break
-        # The headset knows a layer by its short name, so both are taken.
+
+    try:
+        response = await host_request(session, "GET", "/layers")
+    except HostUnreachable:
+        return names
+    if response.status_code != 200:
+        return names
+
+    try:
+        entries = response.json()
+    except ValueError:
+        return names
+    if not isinstance(entries, list):
+        return names
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
         for key in ("name", "short"):
-            name = manifest.get(key) or ""
-            if name.strip():
+            name = item.get(key) or ""
+            if isinstance(name, str) and name.strip():
                 names.add(name.strip().lower())
     return names
 
@@ -173,7 +177,7 @@ def free_name(names: set[str], name: str) -> str:
 
 
 def short_of(entry: dict) -> str:
-    """The name the layer menu shows and the headset sends back: the short name, or the full name without one."""
+    """The name the layer menu shows: the short name, or the full name without one."""
     short = entry.get("short") or ""
     if short.strip():
         return short
@@ -217,8 +221,7 @@ async def manifest_of(session: dict, layer_id: int) -> dict:
 
 
 async def table_geojson(session: dict, name: str) -> dict | None:
-    """The shapes of a layer on the table as GeoJSON in EPSG:3035, or None when the table has no such vector
-    layer or the host did not answer (the caller then falls back to the online layer)."""
+    """The shapes of a layer on the table as GeoJSON in EPSG:3035, or None when unavailable."""
     layer_id = table_id(session, name)
     if layer_id is None:
         return None
@@ -233,9 +236,7 @@ async def upload_layer(session: dict, entry: dict) -> dict:
     """Put a vector layer on the map for every headset.
 
     Returns:
-        {"line": the sentence for the reply, "name": the layer's short name, the one the headset sends back, when
-        the host stored it, else ""}.
-        Never raises: every way it can fail is a sentence, because the download or the plan itself worked.
+        {"line": the sentence for the reply, "name": the layer's short name when stored, else ""}.
     """
     collection = on_map.to_geojson(entry)
     params = {"name": entry["name"], "short": short_of(entry), "tags": DOWNLOADED_TAG,
@@ -247,10 +248,11 @@ async def upload_layer(session: dict, entry: dict) -> dict:
     except HostUnreachable as exc:
         return {"line": "It could not be put on the map: " + str(exc) + ".", "name": ""}
     if response.status_code != 200:
+        reason = response.text.strip()[:200].rstrip(".")
         line = ("It could not be put on the map: the session host answered " + str(response.status_code)
-                + " " + response.text.strip()[:200] + ".")
+                + " " + reason + ".")
         return {"line": line, "name": ""}
-    line ="It is on the map for everyone, hidden at first: turn it on in the layer menu under Other."
+    line = "It is on the map for everyone, hidden at first: turn it on in the layer menu under Other."
     return {"line": line, "name": short_of(entry)}
 
 
@@ -258,8 +260,7 @@ ALREADY_ON_MAP = "It is already on the map as {name}, so it was not added again.
 
 
 async def upload_download(session: dict, entry: dict) -> dict:
-    """Put a downloaded layer on the map, unless the table already has it: downloading the same layer twice
-    must not give two copies. Returns what upload_layer returns."""
+    """Put a downloaded layer on the map, unless the table already has it."""
     names = await layer_names(session)
     if entry["name"].strip().lower() in names:
         return {"line": ALREADY_ON_MAP.replace("{name}", entry["name"]), "name": ""}
@@ -267,9 +268,7 @@ async def upload_download(session: dict, entry: dict) -> dict:
 
 
 async def upload_made(session: dict, entry: dict) -> dict:
-    """Put a made layer on the map. Making it again (say, another heatmap radius) is a new layer, so a taken
-    name gets " (2)" instead of being refused, on its full and its short name alike. Returns what upload_layer
-    returns."""
+    """Put a made layer on the map, appending (2), (3), ... if the name is taken."""
     names = await layer_names(session)
     short = short_of(entry)
     free_short = free_name(names, short)
@@ -282,60 +281,3 @@ async def upload_made(session: dict, entry: dict) -> dict:
         uploaded["line"] = ("Named " + free_short + ", because the table already has one by that name. "
                             + uploaded["line"])
     return uploaded
-
-
-def safe_file_name(name: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9 _().-]+", "_", name).strip()
-    if not cleaned:
-        return "layer"
-    return cleaned[:80]
-
-
-async def export_table(session: dict) -> dict:
-    """Write every layer on the table into a new folder under EXPORT_DIR: per layer its manifest, its shapes as
-    GeoJSON (vector) or its picture (raster), and an index. Layers the host cannot give are listed as skipped.
-
-    Returns:
-        {"folder": the folder as the helper's machine sees it, "layers": written count, "skipped": [names],
-         "line": one sentence for the panel}.
-
-    Raises:
-        HostUnreachable: When the host does not answer at all.
-    """
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    folder = os.path.join(EXPORT_DIR, "export-" + stamp)
-    os.makedirs(folder, exist_ok=True)
-    written = []
-    skipped = []
-    for entry in session["table"]:
-        try:
-            manifest = await manifest_of(session, entry["id"])
-        except ValueError:
-            skipped.append(entry["name"])
-            continue
-        base = os.path.join(folder, str(entry["id"]) + " " + safe_file_name(entry["name"]))
-        with open(base + ".manifest.json", "w", encoding="utf-8") as file:
-            json.dump(manifest, file)
-        collection = manifest_to_geojson(manifest)
-        files = [os.path.basename(base) + ".manifest.json"]
-        if collection is not None:
-            with open(base + ".geojson", "w", encoding="utf-8") as file:
-                json.dump(collection, file)
-            files.append(os.path.basename(base) + ".geojson")
-        for asset in manifest.get("assets") or []:
-            key = safe_file_name(str(asset.get("key", "")))
-            response = await host_request(session, "GET", f"/layers/{entry['id']}/assets/{key}")
-            if response.status_code == 200:
-                with open(base + "." + key + ".png", "wb") as file:
-                    file.write(response.content)
-                files.append(os.path.basename(base) + "." + key + ".png")
-        written.append({"id": entry["id"], "name": entry["name"], "kind": manifest.get("kind"), "files": files})
-
-    with open(os.path.join(folder, "index.json"), "w", encoding="utf-8") as file:
-        json.dump({"exported": stamp, "layers": written, "skipped": skipped}, file, indent=2)
-
-    shown_folder = "Voice/exports/export-" + stamp
-    line = "Exported " + str(len(written)) + " layers to " + shown_folder + " on the helper's machine."
-    if skipped:
-        line = line + " Skipped, because the host could not give them: " + ", ".join(skipped) + "."
-    return {"folder": shown_folder, "layers": len(written), "skipped": skipped, "line": line}

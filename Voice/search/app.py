@@ -68,8 +68,8 @@ few search words are about.
 
     GET  /health   whether the list is loaded and prepared, and what each server gave
 
-The list is fetched and prepared once, when the service starts, which takes about 18
-seconds. Until then /search answers 503. The voice interface calls this service and passes
+The list is fetched and prepared once, when the service starts, which takes a while.
+Until then /search answers 503. The voice interface calls this service and passes
 /search and /download on from its own published address; this service is not published
 outside the compose network. A download is fetched fresh each time and nothing is kept.
 """
@@ -314,7 +314,7 @@ async def search(request: SearchRequest):
             for layer in found["results"][source]:
                 layer["on_map"] = area.on_map(layer["box"], region_box)
 
-    # The descriptions run to 3,700 characters each, so a search says only whether there is one.
+    # Descriptions can be thousands of characters long, so a search says only whether there is one.
     for source in ("geoserver", "emodnet"):
         for layer in found["results"][source]:
             has_description = bool(layer.get("abstract", ""))

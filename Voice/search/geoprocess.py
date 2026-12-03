@@ -48,7 +48,7 @@ MIN_PIECE_M2 = measure.MIN_OVERLAP_KM2 * 1_000_000
 # A made layer has no legend, so it gets one colour that no downloaded layer uses by default.
 MADE_COLOUR = "#F58231"
 NAME_SUFFIX = " (computed)"
-# The longest short name, the one the team's layer menu shows on one row. Longer names ran over the next row.
+# The longest short name, the one the team's layer menu shows on one row. Longer names wrap onto the next row.
 MAX_SHORT_CHARS = 40
 # Words a cut short name does not end on: "Peaks of Heatmap…", not "Peaks of Heatmap of…".
 DANGLING_WORDS = ("of", "and", "the", "with", "around", "to", "in", "inside", "outside", "cut", "by", "a")
@@ -497,7 +497,7 @@ def source_types(key: str, values: list[str]) -> list[dict]:
     for index, value in enumerate(values):
         colour = colours.SPARE_COLOURS[index % len(colours.SPARE_COLOURS)]
         planned.append({"title": value, "condition": (key, value),
-                        "colours": colours.one_colour(colour, colours.FROM_SPARE)})
+                        "colours": colours.one_colour(colour)})
     return planned
 
 
@@ -572,12 +572,11 @@ def entry_of(title: str, shapes: list[Shape], region: list[float], planned: list
         built["colours"] = "one colour per class, the layer was computed"
     else:
         built = convert.build_entry(title, collection_of(shapes), None, region)
-        one_type = colours.whole_layer(title, colours.one_colour(MADE_COLOUR, colours.FROM_SPARE))
+        one_type = colours.whole_layer(title, colours.one_colour(MADE_COLOUR))
         built["layer"]["types"] = colours.type_entries(one_type)
         for extra in built["more_layers"]:
             extra["types"] = colours.type_entries(one_type)
         built["colours"] = "one colour, the layer was computed"
-        built["colour_sources"] = colours.colour_sources(one_type)
     if not short_title:
         short_title = title
     built["layer"]["name"] = title + NAME_SUFFIX

@@ -20,7 +20,6 @@ Three calls are all another file needs:
     types = type_entries(planned)                       once, after the last shape
 
 Every colour also says where it came from ("the rule's fill", "a spare colour"), and
-colour_sources(planned) lists that per type, so an answer can show why a shape has its colour.
 
 Nothing here asks a server.
 """
@@ -39,11 +38,6 @@ HEX_COLOUR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 # Shapes that match none of the legend's rules.
 OTHER_COLOUR = "#9E9E9E"
 OTHER_NAME = "Other"
-
-# Where a colour came from, when it is not one of the rule's own.
-FROM_SPARE = "a spare colour"
-FROM_NO_LEGEND = "grey, the legend gave no colours"
-FROM_NO_RULE = "grey, no rule matched"
 
 # Used for a rule that has no colour of its own, such as a point drawn with a picture icon.
 SPARE_COLOURS = ["#E6194B", "#3CB44B", "#4363D8", "#F58231", "#911EB4", "#42D4F4", "#F032E6", "#BFEF45"]
@@ -92,18 +86,12 @@ def faint(colour: str | None) -> str | None:
     return colour[:7] + SEE_THROUGH
 
 
-def one_colour(colour: str, source: str) -> dict:
-    """One colour as the three a type needs: a faint fill, a solid line and a solid point.
-
-    Args:
-        colour: The colour as #RRGGBB.
-        source: Where it came from, one of the FROM_ texts.
-    """
+def one_colour(colour: str) -> dict:
+    """One colour as the three a type needs: a faint fill, a solid line and a solid point."""
     return {
         "polygon": faint(colour),
         "line": solid(colour),
         "point": solid(colour),
-        "from": {"polygon": source, "line": source, "point": source},
     }
 
 
@@ -113,18 +101,6 @@ def first_given(*candidates):
         if candidate is not None:
             return candidate
     return None
-
-
-def first_listed(candidates: list[tuple[str, str | None]]) -> tuple[str, str]:
-    """The first colour in a list of (where it comes from, colour) that is not None.
-
-    Returns:
-        The colour and where it comes from. The last candidate must always have a colour.
-    """
-    for source, colour in candidates:
-        if colour is not None:
-            return colour, source
-    raise ValueError("no candidate has a colour")
 
 
 def drawn(rule: dict, kind: str) -> list[dict]:
@@ -229,26 +205,13 @@ def rule_colours(rule: dict, spare: str) -> dict | None:
 
     fill = fill_colour(rule)
     stroke = stroke_colour(rule)
-    polygon, polygon_from = first_listed([
-        ("the rule's fill", fill),
-        ("the rule's stripe colour, made faint", first_hatch_colour(rule)),
-        ("the rule's outline, made faint", faint(stroke)),
-        (FROM_SPARE, faint(spare)),
-    ])
-    line, line_from = first_listed([
-        ("the rule's outline or line", stroke),
-        ("the rule's fill, made solid", solid(fill)),
-        (FROM_SPARE, solid(spare)),
-    ])
-    point, point_from = first_listed([
-        ("the rule's point mark", point_colour(rule)),
-        (FROM_SPARE, solid(spare)),
-    ])
+    polygon = first_given(fill, first_hatch_colour(rule), faint(stroke), faint(spare))
+    line = first_given(stroke, solid(fill), solid(spare))
+    point = first_given(point_colour(rule), solid(spare))
     return {
         "polygon": polygon,
         "line": line,
         "point": point,
-        "from": {"polygon": polygon_from, "line": line_from, "point": point_from},
     }
 
 
@@ -366,11 +329,11 @@ def plan_types(title: str, rules: list[dict] | None, tag: str) -> tuple[list[dic
         and which of the COLOURS_ texts describes how they were made.
     """
     if rules is None:
-        return whole_layer(title, one_colour(OTHER_COLOUR, FROM_NO_LEGEND)), COLOURS_NO_LEGEND
+        return whole_layer(title, one_colour(OTHER_COLOUR)), COLOURS_NO_LEGEND
 
     drawing = rules_that_draw(rules_for_geometry(rules, tag))
     if not drawing:
-        return whole_layer(title, one_colour(OTHER_COLOUR, FROM_NO_LEGEND)), COLOURS_LEGEND_EMPTY
+        return whole_layer(title, one_colour(OTHER_COLOUR)), COLOURS_LEGEND_EMPTY
 
     reached = rules_reached(drawing)
     for rule, colours in reached:
@@ -404,7 +367,7 @@ def type_for(properties: dict, planned: list[dict]) -> int:
         if attribute in properties and str(properties[attribute]) == value:
             return index
 
-    other = one_colour(OTHER_COLOUR, FROM_NO_RULE)
+    other = one_colour(OTHER_COLOUR)
     planned.append({"title": OTHER_NAME, "condition": None, "colours": other})
     return len(planned) - 1
 
@@ -433,17 +396,3 @@ def type_entries(planned: list[dict]) -> list[dict]:
     for index, planned_type in enumerate(planned):
         entries.append(type_entry(index, planned_type["title"], planned_type["colours"]))
     return entries
-
-
-def source_note(title: str, colours: dict) -> dict:
-    """Where one type's three colours came from: {"type", "polygon", "line", "point"}."""
-    sources = colours["from"]
-    return {"type": title, "polygon": sources["polygon"], "line": sources["line"], "point": sources["point"]}
-
-
-def colour_sources(planned: list[dict]) -> list[dict]:
-    """Where each planned type's colours came from, in the order of the layer's "types"."""
-    notes = []
-    for planned_type in planned:
-        notes.append(source_note(planned_type["title"], planned_type["colours"]))
-    return notes

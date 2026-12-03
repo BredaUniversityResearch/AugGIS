@@ -17,9 +17,7 @@ import httpx
 EMBED_URL = os.getenv("EMBED_URL", "http://llm:11434")
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 
-# Below both of these, nothing in the catalogue is about the request. Set from 12 test
-# requests: real ones scored at least 0.60 in meaning, "load the moon" scored 0.505 in
-# meaning and 0.10 in words. Twelve requests is a small sample.
+# Below both, nothing in the catalogue is about the request. Hand-tuned on a few test requests.
 CLOSE_IN_MEANING = 0.55
 CLOSE_IN_WORDS = 0.30
 
@@ -152,7 +150,7 @@ class Index:
             self.word_vectors[layer_id] = to_unit_vector(features, self.rarity)
 
     async def prepare_meanings(self, client: httpx.AsyncClient) -> None:
-        """Ask the embedding model for every layer's meaning vector, about 11 s for 1300."""
+        """Ask the embedding model for every layer's meaning vector."""
         texts = []
         for layer in self.layers:
             texts.append("search_document: " + layer_text(layer))

@@ -10,7 +10,8 @@ of config.json:
 
 An AugGIS object is one polygon, one line or one point, so a MultiPolygon of 2 polygons
 becomes 2 objects. An AugGIS layer holds one geometry, so a layer that mixes them is split: the
-geometry most of its shapes have is the layer, and each other geometry becomes a layer of its own.
+geometry with the most objects left after the region check is the layer, and each other geometry becomes a
+layer of its own.
 
 AugGIS cuts polygons and lines to the region itself, so they are kept whole. It does not cut
 points, so a point outside the region is left out here.
@@ -159,6 +160,22 @@ def shape_counts(features: list[dict]) -> dict[str, int]:
     return counts
 
 
+def usable_counts(features: list[dict], region: list[float]) -> dict[str, int]:
+    """How many AugGIS objects of each geometry tag a layer gives once empty parts and points outside the region
+    are left out: {"Polygon": 52, "Point": 2}. A tag with nothing left is not in it."""
+    counts: dict[str, int] = {}
+    for feature in features:
+        geometry = geometry_of(feature)
+        tag = GEOMETRY_TAGS.get(geometry.get("type"))
+        if tag is None:
+            continue
+        parts, _ = usable_parts(geometry, region)
+        if not parts:
+            continue
+        counts[tag] = counts.get(tag, 0) + len(parts)
+    return counts
+
+
 def choose_tag(counts: dict[str, int]) -> str | None:
     """The geometry most shapes or objects have, or None when there are none at all."""
     chosen = None
@@ -264,11 +281,10 @@ def build_entry(title: str, collection: dict, rules: list[dict] | None, region: 
         planned: Types already worked out (a computed layer's classes), used instead of the legend's.
 
     Returns:
-        {"layer": the entry of the geometry most shapes have, "more_layers": an entry per other geometry the
+        {"layer": the entry of the geometry with the most objects in the region, "more_layers": an entry per other geometry the
          layer mixes in, named "<name> (lines)" and so on, "features": shapes downloaded, "objects": objects in
          all entries, "skipped": points outside the region and empty shapes,
          "colours": one of the COLOURS_ texts,
-         "colour_sources": per type of the main entry, where its polygon, line and point colour came from,
          "geometry": which geometry the layer has, and what was split off}
 
         A layer that mixes geometries is split, because the session host refuses a mixed layer and an AugGIS
@@ -278,8 +294,10 @@ def build_entry(title: str, collection: dict, rules: list[dict] | None, region: 
         Refused: When nothing of the layer lies in the region.
     """
     features = features_of(collection)
-    counts = shape_counts(features)
-    tag = choose_tag(counts)
+    shapes = shape_counts(features)
+    # Chosen from what is left after the region check, so a geometry whose shapes all lie outside (points only)
+    # cannot become the layer and get the download refused while another geometry has shapes inside.
+    tag = choose_tag(usable_counts(features, region))
     if tag is None:
         raise Refused(422, "Nothing from " + title + " lies in this region.")
 
@@ -295,8 +313,6 @@ def build_entry(title: str, collection: dict, rules: list[dict] | None, region: 
         has_known_geometry = GEOMETRY_TAGS.get(geometry_of(feature).get("type")) is not None
         if not has_known_geometry:
             skipped += 1
-    if not data:
-        raise Refused(422, "Nothing from " + title + " lies in this region.")
 
     name = layer_name(title, source)
     layer = {"name": name, "short": name, "tags": [tag], "types": colours.type_entries(planned), "data": data}
@@ -305,7 +321,7 @@ def build_entry(title: str, collection: dict, rules: list[dict] | None, region: 
     split_off = []
     objects = len(data)
     for other_tag in TAG_ORDER:
-        if other_tag == tag or counts.get(other_tag, 0) == 0:
+        if other_tag == tag or shapes.get(other_tag, 0) == 0:
             continue
         if given is None:
             other_planned, _ = colours.plan_types(title, rules, other_tag)
@@ -322,5 +338,4 @@ def build_entry(title: str, collection: dict, rules: list[dict] | None, region: 
         objects += len(other_data)
 
     return {"layer": layer, "more_layers": more_layers, "features": len(features), "objects": objects,
-            "skipped": skipped, "colours": outcome, "colour_sources": colours.colour_sources(planned),
-            "geometry": split_sentence(tag, split_off)}
+            "skipped": skipped, "colours": outcome, "geometry": split_sentence(tag, split_off)}
