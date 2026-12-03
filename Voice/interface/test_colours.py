@@ -94,10 +94,17 @@ def test_a_colour_operation_needs_the_types_the_headset_sent():
 
 def test_a_colour_code_keeps_the_name_it_was_given():
     raw = [{"action": "colour", "layers": ["Cables"], "types": ["Power"], "colour": "#000000",
-            "name": "back to its earlier colour"}]
+            "name": "Recolouring undone", "undo": True}]
     operation = checks.valid_operations(raw, MAP, TYPES)[0]
     assert operation["colour"] == "#000000"
-    assert operation["name"] == "back to its earlier colour"
+    assert operation["name"] == "Recolouring undone"
+    assert operation["undo"] is True
+
+
+def test_a_colour_change_that_is_not_an_undo_carries_no_undo_mark():
+    raw = [{"action": "colour", "layers": ["Cables"], "types": ["Power"], "colour": "red"}]
+    operation = checks.valid_operations(raw, MAP, TYPES)[0]
+    assert "undo" not in operation
 
 
 def test_show_and_hide_still_work_beside_a_colour_operation():
@@ -112,9 +119,9 @@ def test_the_reverse_of_a_colour_change_puts_back_each_types_earlier_colour():
                    "name": "red"}]
     assert conversation.colour_reverse(operations, TABLE) == [
         {"action": "colour", "layers": ["Wind Farms"], "types": ["Planned"], "colour": "#85E2EC33",
-         "name": conversation.EARLIER_COLOUR},
+         "name": conversation.RECOLOUR_UNDONE, "undo": True},
         {"action": "colour", "layers": ["Wind Farms"], "types": ["Built"], "colour": "#2B7DA0FF",
-         "name": conversation.EARLIER_COLOUR}]
+         "name": conversation.RECOLOUR_UNDONE, "undo": True}]
 
 
 def test_the_reverse_puts_back_each_colour_field_when_the_headset_sent_them():
@@ -154,9 +161,9 @@ def test_colouring_sends_the_operation_and_undo_puts_the_colour_back(monkeypatch
     after[0]["types"][0]["colour"] = "#FF0400"
     second = say(monkeypatch, FakeModel([{"action": "undo", "reply": ""}]), "undo that", first["state"], after)
     assert second["operations"] == [{"action": "colour", "layers": ["Wind Farms"], "types": ["Planned"],
-                                     "colour": "#85E2EC33", "name": conversation.EARLIER_COLOUR}]
-    assert second["reply"] == ("Undid your change from turn 1: colour Wind Farms (Planned) "
-                               + conversation.EARLIER_COLOUR + ".")
+                                     "colour": "#85E2EC33", "name": conversation.RECOLOUR_UNDONE,
+                                     "undo": True}]
+    assert second["reply"] == "Undid your change from turn 1: recolouring undone for Wind Farms (Planned)."
 
 
 def test_the_model_is_told_the_types_and_their_colours(monkeypatch):

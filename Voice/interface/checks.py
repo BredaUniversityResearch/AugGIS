@@ -340,7 +340,7 @@ def valid_colourings(raw: dict, layers: list[str], layer_types: dict | None) -> 
 
     No types named means every type of the layer. A type is matched like a layer name, and one the layer does not
     have is left out; a layer left with no type is dropped. An operation given as a code may carry the "name" to
-    say it by ("its earlier colour" for an undo).
+    say it by, and an undo keeps its "undo" mark so the panel can say "Recolouring undone".
     """
     colour = colour_value(raw.get("colour"))
     if colour is None:
@@ -368,6 +368,8 @@ def valid_colourings(raw: dict, layers: list[str], layer_types: dict | None) -> 
         operation = {"action": COLOUR_ACTION, "layers": [layer], "types": types, "colour": code, "name": name}
         if fields is not None:
             operation["fields"] = fields
+        if raw.get("undo") is True:
+            operation["undo"] = True
         operations.append(operation)
     return operations
 

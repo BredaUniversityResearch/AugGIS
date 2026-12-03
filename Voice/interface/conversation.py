@@ -127,8 +127,8 @@ ADDED = "Turn {turn} put new layers on the map, hidden: {names}. Undo hides them
 CANNOT_DELETE = ("A layer cannot be deleted from the session yet, because the team database has no way to remove "
                  + "one, so it stays in the layer menu under Other.")
 NOTHING_TO_UNDO = "There is no change to the map to undo."
-# What an undo of a colour change says it put back.
-EARLIER_COLOUR = "back to its earlier colour"
+# What an undo of a colour change is called, on the panel and in the reply.
+RECOLOUR_UNDONE = "Recolouring undone"
 # The types of the layers on the map and their colours, sent with each sentence for colour operations. A layer with
 # more types than this lists only the first ones, so one huge legend does not crowd out the rest of the message.
 MAX_TYPES_SHOWN = 25
@@ -659,9 +659,14 @@ def operations_text(operations: list[dict]) -> str:
     """Operations as words for the history: "hide Bathymetry, Shipping Lanes; colour Wind Farms (Planned) red"."""
     parts = []
     for operation in operations:
-        part = operation["action"] + " " + ", ".join(operation["layers"])
+        layers = ", ".join(operation["layers"])
+        part = operation["action"] + " " + layers
         if operation["action"] == checks.COLOUR_ACTION:
-            part = part + " (" + ", ".join(operation["types"]) + ") " + operation["name"]
+            types = " (" + ", ".join(operation["types"]) + ")"
+            if operation.get("undo"):
+                part = RECOLOUR_UNDONE.lower() + " for " + layers + types
+            else:
+                part = part + types + " " + operation["name"]
         parts.append(part)
     return "; ".join(parts)
 
@@ -716,7 +721,7 @@ def colour_reverse(operations: list[dict], table: list[dict]) -> list[dict]:
         if earlier is None or not earlier["colour"]:
             continue
         undo = {"action": checks.COLOUR_ACTION, "layers": [layer], "types": [type_name], "colour": earlier["colour"],
-                "name": EARLIER_COLOUR}
+                "name": RECOLOUR_UNDONE, "undo": True}
         if "fields" in earlier:
             undo["fields"] = earlier["fields"]
 

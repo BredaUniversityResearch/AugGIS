@@ -14,6 +14,7 @@ using UnityEngine;
 public static class VoiceLayerCommands
 {
 	public const string NOTHING_APPLIED = "nothing to apply";
+	private const string RECOLOUR_UNDONE = "Recolouring undone";
 
 	/// <summary>
 	/// The loaded session's layers a voice command may act on. Static layers and layers with no
@@ -199,7 +200,14 @@ public static class VoiceLayerCommands
 			}
 
 			string typeList = string.Join(", ", a_operation.types);
-			lines.Add($"coloured: {DisplayName(layer)} ({typeList}) {a_operation.name}");
+			if (a_operation.undo)
+			{
+				lines.Add($"{RECOLOUR_UNDONE}: {DisplayName(layer)} ({typeList})");
+			}
+			else
+			{
+				lines.Add($"coloured: {DisplayName(layer)} ({typeList}) {a_operation.name}");
+			}
 		}
 
 		if (lines.Count == 0)
@@ -345,7 +353,7 @@ public static class VoiceLayerCommands
 		}
 
 		// Only the host knows which colours changed, so this line says what was asked for.
-		string colourLine = "colours: back to how the session started";
+		string colourLine = RECOLOUR_UNDONE;
 		if (shown.Count == 0 && hidden.Count == 0)
 		{
 			return "every layer was already shown or hidden as the session started\n" + colourLine;

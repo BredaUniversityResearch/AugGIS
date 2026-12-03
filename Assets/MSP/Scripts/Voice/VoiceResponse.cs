@@ -53,6 +53,8 @@ public class VoiceOperation
 	// Only for an undo of a colour: each colour field exactly as it was ("polygonColor" -> "#85E2EC33"), null for a
 	// field the types did not have. When given, it is used instead of colour.
 	public Dictionary<string, string> fields;
+	// Only for colour: true when this puts back the colours from before an earlier change.
+	public bool undo;
 
 	public override string ToString()
 	{
