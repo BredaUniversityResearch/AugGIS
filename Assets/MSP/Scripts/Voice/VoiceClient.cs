@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using Newtonsoft.Json;
+using MSP.Scripts.GisData;
 using Newtonsoft.Json.Linq;
 using POV_Unity;
 using Unity.Netcode;
@@ -408,8 +409,18 @@ public class VoiceClient : MonoBehaviour
 		}
 	}
 
+	// Layers the host serves from the scene instead of its database: the pen drawings (lines, and closed areas) and
+	// the placed tools. They are not in the layer menu, so they are added by id, and the helper reads their shapes
+	// from the host like any other table layer. A new layer of this kind needs a line here.
+	private static readonly Dictionary<int, string> SCENE_LAYERS = new Dictionary<int, string>
+	{
+		{ DrawingLayerPayloadProvider.DRAWING_LAYER_ID, DrawingLayerPayloadProvider.DRAWING_LAYER_NAME },
+		{ DrawingLayerPayloadProvider.DRAWING_AREAS_LAYER_ID, DrawingLayerPayloadProvider.DRAWING_AREAS_LAYER_NAME },
+		{ PlaceableLayerPayloadProvider.PLACEABLE_LAYER_ID, PlaceableLayerPayloadProvider.PLACEABLE_LAYER_NAME }
+	};
+
 	// The layers with their ids in the host's database, under the names the helper knows them by, and their types
-	// with the colour each shows now, for a colour change and its undo.
+	// with the colour each shows now, for a colour change and its undo. The scene layers come last, without types.
 	private static string TableJson(List<ALayer> a_layers)
 	{
 		JArray table = new JArray();
@@ -421,7 +432,23 @@ public class VoiceClient : MonoBehaviour
 			entry["types"] = VoiceLayerCommands.TypesWithColours(layer);
 			table.Add(entry);
 		}
+		foreach (KeyValuePair<int, string> sceneLayer in SCENE_LAYERS)
+		{
+			JObject entry = new JObject();
+			entry["id"] = sceneLayer.Key;
+			entry["name"] = sceneLayer.Value;
+			entry["types"] = new JArray();
+			table.Add(entry);
+		}
 		return table.ToString(Formatting.None);
+	}
+
+	// The names a sentence may use: the commandable layers, and the scene layers so they can be measured.
+	private static List<string> LayerNames(List<ALayer> a_layers)
+	{
+		List<string> names = VoiceLayerCommands.Names(a_layers);
+		names.AddRange(SCENE_LAYERS.Values);
+		return names;
 	}
 
 	// The session host's IP as the helper can reach it: the joined host, or this machine's own LAN address when
@@ -515,7 +542,7 @@ public class VoiceClient : MonoBehaviour
 			form.AddField("text", a_text);
 		}
 		List<ALayer> layers = VoiceLayerCommands.CommandableLayers();
-		form.AddField("layers", JsonConvert.SerializeObject(VoiceLayerCommands.Names(layers)));
+		form.AddField("layers", JsonConvert.SerializeObject(LayerNames(layers)));
 		// Which of them are on, so an undo puts back the real earlier state.
 		form.AddField("shown", JsonConvert.SerializeObject(VoiceLayerCommands.ShownNames(layers)));
 		form.AddField("conversation", state);

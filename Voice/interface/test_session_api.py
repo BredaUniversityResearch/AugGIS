@@ -263,3 +263,87 @@ def test_an_asset_key_cannot_leave_the_export_folder(host, monkeypatch, tmp_path
     written = os.listdir(folder)
     assert any(name.endswith(".png") for name in written)
     assert not (tmp_path.parent / "escape.png").exists()
+
+
+# The scene layers as Kevin's providers serve them (DrawingLayerPayloadProvider, PlaceableLayerPayloadProvider):
+# palette colours as types plus "Other", each line's own colour, width and closed in its metadata.
+PEN_TYPES = [{"name": "Red", "colour": "#FF0000FF"}, {"name": "Blue", "colour": "#0000FFFF"}, {"name": "Other"}]
+DRAWING_MANIFEST = {
+    "id": -1, "kind": "Vector", "sortOrder": 1, "name": "Drawing", "short": "Drawing", "tags": ["Line", "Drawing"],
+    "types": PEN_TYPES,
+    "data": {"objects": [
+        {"points": [[0, 0], [500, 0], [500, 800]], "gaps": None, "types": [0],
+         "metadata": {"colour": "#FF0000FF", "width": 0.004, "closed": False}},
+    ]},
+}
+DRAWING_AREAS_MANIFEST = {
+    "id": -3, "kind": "Vector", "sortOrder": 1, "name": "Drawing areas", "short": "Drawing areas",
+    "tags": ["Polygon", "Drawing"], "types": PEN_TYPES,
+    "data": {"objects": [
+        {"points": [[0, 0], [1000, 0], [1000, 1000], [0, 1000]], "gaps": None, "types": [1],
+         "metadata": {"colour": "#0000FFFF", "width": 0.004, "closed": True}},
+    ]},
+}
+PLACED_TOOLS_MANIFEST = {
+    "id": -2, "kind": "Vector", "sortOrder": 1, "name": "Placed tools", "short": "PlacedTools",
+    "tags": ["Point", "Placeable"], "types": [{"name": "WindTurbinePawn"}],
+    "data": {"objects": [
+        {"points": [[2500, 2500]], "gaps": None, "types": [0], "metadata": {"entry": "WindTurbinePawn", "heading": 90}},
+    ]},
+}
+SCENE_SESSION = {"host": "192.168.1.20", "table": [
+    {"id": 3, "name": "Wind Farms", "types": []}, {"id": -1, "name": "Drawing", "types": []},
+    {"id": -3, "name": "Drawing areas", "types": []}, {"id": -2, "name": "Placed tools", "types": []}]}
+
+
+def scene_host(host):
+    host.layers[-1] = DRAWING_MANIFEST
+    host.layers[-3] = DRAWING_AREAS_MANIFEST
+    host.layers[-2] = PLACED_TOOLS_MANIFEST
+    return host
+
+
+def test_drawn_lines_come_as_lines_with_their_pen_colour(host):
+    scene_host(host)
+    collection = asyncio.run(session_api.table_geojson(SCENE_SESSION, "Drawing"))
+    feature = collection["features"][0]
+    assert feature["geometry"]["type"] == "LineString"
+    assert feature["properties"]["auggis_type"] == "Red"
+    assert feature["properties"]["auggis_colour"] == "#FF0000FF"
+
+
+def test_drawn_areas_come_as_polygons(host):
+    scene_host(host)
+    collection = asyncio.run(session_api.table_geojson(SCENE_SESSION, "Drawing areas"))
+    feature = collection["features"][0]
+    assert feature["geometry"]["type"] == "Polygon"
+    assert feature["properties"]["auggis_type"] == "Blue"
+
+
+def test_placed_tools_come_as_points_named_by_their_tool(host):
+    scene_host(host)
+    collection = asyncio.run(session_api.table_geojson(SCENE_SESSION, "placed tools"))
+    feature = collection["features"][0]
+    assert feature["geometry"] == {"type": "Point", "coordinates": [2500, 2500]}
+    assert feature["properties"]["auggis_type"] == "WindTurbinePawn"
+
+
+def test_the_scene_layers_negative_ids_do_not_stop_the_search_for_new_uploads(host):
+    scene_host(host)
+    host.layers[4] = dict(DEPTH_MANIFEST, name="Uploaded later", short="Uploaded later")
+    names = asyncio.run(session_api.layer_names(SCENE_SESSION))
+    assert "uploaded later" in names
+    assert "drawing areas" in names
+
+
+def test_a_host_without_the_scene_layers_falls_back_to_the_online_layer(host):
+    assert asyncio.run(session_api.table_geojson(SCENE_SESSION, "Drawing")) is None
+
+
+def test_export_includes_the_scene_layers(host, monkeypatch, tmp_path):
+    scene_host(host)
+    monkeypatch.setattr(session_api, "EXPORT_DIR", str(tmp_path))
+    asyncio.run(session_api.export_table(SCENE_SESSION))
+    written = os.listdir(tmp_path / os.listdir(tmp_path)[0])
+    assert any(name.startswith("-1 Drawing") for name in written)
+    assert any(name.startswith("-2 Placed tools") for name in written)

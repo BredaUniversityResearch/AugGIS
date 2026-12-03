@@ -8,7 +8,13 @@ namespace MSP.Scripts.GisData
     public class DrawingLayerPayloadProvider : ILayerPayloadProvider
     {
         public const int DRAWING_LAYER_ID = -1;
+        public const string DRAWING_LAYER_NAME = "Drawing";
+        //Closed lines are served as their own polygon layer, because a layer holds one kind of geometry
+        public const int DRAWING_AREAS_LAYER_ID = -3;
+        public const string DRAWING_AREAS_LAYER_NAME = "Drawing areas";
         private const string OTHER_TYPE_NAME = "Other";
+        private const int MIN_LINE_POINTS = 2;
+        private const int MIN_AREA_POINTS = 3;
 
         private readonly GameObjectSet m_drawingLineSet;
         private readonly PenColorPalette m_colorPalette;
@@ -36,23 +42,32 @@ namespace MSP.Scripts.GisData
 
         public bool TryGetManifest(int a_layerId, out JObject a_manifest)
         {
-            if(a_layerId != DRAWING_LAYER_ID)
+            bool isLines = a_layerId == DRAWING_LAYER_ID;
+            bool isAreas = a_layerId == DRAWING_AREAS_LAYER_ID;
+            if (!isLines && !isAreas)
             {
                 a_manifest = null;
                 return false;
+            }
 
+            string name = DRAWING_LAYER_NAME;
+            string geometryTag = "Line";
+            if (isAreas)
+            {
+                name = DRAWING_AREAS_LAYER_NAME;
+                geometryTag = "Polygon";
             }
 
 			a_manifest = new JObject
 			{
-				["id"] = DRAWING_LAYER_ID,
+				["id"] = a_layerId,
 				["kind"] = LayerKind.Vector.ToString(),
 				["sortOrder"] = 1,
-				["name"] = "Drawing",
-				["short"] = "Drawing",
-				["tags"] = new JArray("Mixed", "Drawing"),
+				["name"] = name,
+				["short"] = name,
+				["tags"] = new JArray(geometryTag, "Drawing"),
 				["types"] = BuildTypes(),
-				["data"] = BuildVectorData()
+				["data"] = BuildVectorData(isAreas)
 			};
 			return true;
         }
@@ -88,8 +103,15 @@ namespace MSP.Scripts.GisData
 			return "#" + ColorUtility.ToHtmlStringRGBA(a_color);
 		}
 
-        private JObject BuildVectorData()
+        //The open lines, or with a_closed the closed ones; a line with too few points for its shape is left out
+        private JObject BuildVectorData(bool a_closed)
 		{
+			int minPoints = MIN_LINE_POINTS;
+			if (a_closed)
+			{
+				minPoints = MIN_AREA_POINTS;
+			}
+
 			JArray objects = new JArray();
 			foreach (GameObject lineObject in m_drawingLineSet)
 		    {
@@ -97,7 +119,12 @@ namespace MSP.Scripts.GisData
                     continue;
 
 				PenLine line = lineObject.GetComponent<PenLine>();
-				if (line == null || line.PointCount == 0)
+				if (line == null)
+					continue;
+
+				bool otherShape = line.IsClosed != a_closed;
+				bool tooFewPoints = line.PointCount < minPoints;
+				if (otherShape || tooFewPoints)
 					continue;
 
 				objects.Add(new JObject

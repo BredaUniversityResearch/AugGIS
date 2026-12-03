@@ -14,6 +14,7 @@ namespace MSP.Scripts.GisData
 	public class PlaceableLayerPayloadProvider : ILayerPayloadProvider
 	{
 		public const int PLACEABLE_LAYER_ID = -2;
+		public const string PLACEABLE_LAYER_NAME = "Placed tools";
 
 		private readonly GameObjectSet[] m_placeableSets;
 
@@ -51,7 +52,7 @@ namespace MSP.Scripts.GisData
 				["id"] = PLACEABLE_LAYER_ID,
 				["kind"] = LayerKind.Vector.ToString(),
 				["sortOrder"] = 2,
-				["name"] = "Placed tools",
+				["name"] = PLACEABLE_LAYER_NAME,
 				["short"] = "PlacedTools",
 				["tags"] = new JArray("Point", "Placeable"),
 				["types"] = types,

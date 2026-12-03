@@ -88,6 +88,8 @@ public class WorldManager : NetworkBehaviour
 
 	private GisDatabaseService m_gisDatabaseService;
 	private GisHttpServer m_gisHttpServer;
+	private MainThreadLayerProvider m_drawingProvider;
+	private MainThreadLayerProvider m_placeableProvider;
 	//Host only: writes to the database, shared by uploads and colour changes so they wait for each other
 	private GpkgLayerStore m_layerStore;
 
@@ -134,10 +136,13 @@ public class WorldManager : NetworkBehaviour
 			m_gisDatabaseService.Open();
 
 			m_layerStore = new GpkgLayerStore(m_gisDatabaseService.DatabasePath);
+			//The drawing and placed-tool providers read scene objects, so their calls are run on the main thread
+			m_drawingProvider = new MainThreadLayerProvider(new DrawingLayerPayloadProvider(m_lineDrawingSet, m_penColorPalette));
+			m_placeableProvider = new MainThreadLayerProvider(new PlaceableLayerPayloadProvider(m_mapPawnSet, m_mapToolSet));
 			m_gisHttpServer = new GisHttpServer(
 				new ILayerPayloadProvider[] {new SqliteLayerPayloadProvider(m_gisDatabaseService.DatabasePath),
-				new DrawingLayerPayloadProvider(m_lineDrawingSet, m_penColorPalette),
-				new PlaceableLayerPayloadProvider(m_mapPawnSet, m_mapToolSet)},
+				m_drawingProvider,
+				m_placeableProvider},
 				m_layerStore,
 				GisHttpServer.ResolvePort());
 			m_gisHttpServer.Start();
@@ -650,6 +655,9 @@ public class WorldManager : NetworkBehaviour
 		{
 			return;
 		}
+		m_drawingProvider.RunWaiting();
+		m_placeableProvider.RunWaiting();
+
 		bool importDone = ImportedConfigRoot.Instance != null && ImportedConfigRoot.Instance.ImportComplete;
 		if (!importDone)
 		{
