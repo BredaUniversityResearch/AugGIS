@@ -309,3 +309,58 @@ def test_search_results_say_which_layers_have_a_description():
 def test_a_description_does_not_use_up_the_measure_budget():
     notes = {"measures": [{"op": "describe"}, {"op": "fields"}, {"op": "area"}]}
     assert conversation.counted_measures(notes) == 1
+
+
+def test_a_step_with_a_trailing_brace_is_still_read():
+    step = checks.parse_step('{"action": "measure", "op": "area", "a": "Wind Farms", "b": null}}')
+    assert step is not None
+    assert step["action"] == "measure"
+
+
+def test_a_step_with_a_status_line_after_it_is_still_read():
+    reply = '{"action": "undo", "turn": 3, "reply": "Undone."}{"status": "Failed", "error": "1406"}'
+    step = checks.parse_step(reply)
+    assert step["action"] == "undo"
+
+
+def test_a_phrase_whisper_repeats_is_kept_once():
+    assert checks.clean_transcript("Undo that " * 60) == "Undo that"
+    assert checks.clean_transcript("Undo that. Undo that. Undo that.") == "Undo that."
+    assert checks.clean_transcript("What options do I have? What options do I have? What options do I have?") == (
+        "What options do I have?")
+    assert checks.clean_transcript("normalize the mean depth normalize the mean depth") == "normalize the mean depth"
+
+
+def test_short_commands_come_through_unchanged():
+    for said in ("undo that", "Yes.", "No.", "No, no.", "Hide bathymetry.", "Show the wind farms and the cables."):
+        assert checks.clean_transcript(said) == said
+
+
+def test_a_word_said_three_times_in_a_row_is_kept_once():
+    assert checks.clean_transcript("yes yes yes") == "yes"
+
+
+def test_a_looped_sentence_keeps_its_last_go_and_drops_characters_the_panel_cannot_draw():
+    heard = ("Dissolve the military Areas allow in this Video. Dissolve the military Areas Toge했어 Togeth姿, "
+             "Dissolve the military Areas Hover? Dissolve the Military Areas Together. territory Areas?.")
+    assert checks.clean_transcript(heard) == "Dissolve the Military Areas Together."
+
+
+def test_a_sentence_that_names_a_phrase_twice_is_left_alone():
+    said = "Show the wind farms, then hide the wind farms."
+    assert checks.clean_transcript(said) == said
+
+
+def test_whisper_words_are_short_core_names_without_made_layers():
+    layers = ["Wind Farms (Polygons) (EMODnet)", "Natura 2000 (EMODnet)",
+              "500 m around Military Areas (Polygons) (EMODnet) (computed)", "Wind Farms (team GeoServer)"]
+    words = checks.whisper_words(layers, ["bathymetry", "wind farms", "Natura 2000"])
+    assert words == ["Wind Farms", "Natura 2000", "bathymetry"]
+
+
+def test_whisper_words_stop_at_the_prompt_limit():
+    layers = []
+    for number in range(100):
+        layers.append("Layer number " + str(number) + " (EMODnet)")
+    words = checks.whisper_words(layers, ["bathymetry"])
+    assert len(", ".join(words)) <= checks.MAX_PROMPT_CHARS

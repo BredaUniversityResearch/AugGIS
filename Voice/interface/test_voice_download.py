@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import conversation
+import session_api
 
 HERE = Path(__file__).parent
 REAL_CLIENT = httpx.AsyncClient
@@ -33,7 +34,7 @@ SHAPES_ANSWER = {
     "kind": "shapes", "source": "emodnet", "name": "windfarmspoly", "region": REGION,
     "title": "Wind Farms (Polygons)", "features": 48, "objects": 51, "skipped": 0, "matched": 48,
     "held_back": "", "geometry": "polygons", "colours": "legend",
-    "layer": {"name": "Wind Farms (Polygons)", "short": "windfarmspoly", "tags": ["Polygon"],
+    "layer": {"name": "Wind Farms (Polygons)", "short": "Wind Farms (Polygons)", "tags": ["Polygon"],
               "types": [{"name": "Production"}], "data": [{"points": [[1, 2], [3, 4]], "types": [0]}]},
     "timings_ms": {"shapes": 900, "legend": 300, "convert": 5, "total": 910},
 }
@@ -74,7 +75,7 @@ def test_shapes_give_their_counts_in_one_line():
     assert result == {
         "ok": True, "source": "emodnet", "name": "windfarmspoly", "title": "Wind Farms (Polygons)",
         "kind": "shapes", "features": 48, "objects": 51,
-        "line": "Wind Farms (Polygons) (Human Activities, EMODnet) downloads: 48 shapes, 51 objects. Putting downloaded layers on the map is coming soon.",
+        "line": "Wind Farms (Polygons) (Human Activities, EMODnet) downloads: 48 shapes, 51 objects.",
         "took_ms": 910,
     }
     assert_nothing_of_the_layer(result)
@@ -84,7 +85,7 @@ def test_a_group_counts_only_the_members_that_gave_objects():
     result = conversation.download_result(CABLES, 200, GROUP_ANSWER, 2000)
     assert result["ok"] is True
     assert result["kind"] == "group"
-    assert result["line"] == "Telecom Cables 2026 (North Sea, team GeoServer) downloads: 2 layers merged, 130 objects. Putting downloaded layers on the map is coming soon."
+    assert result["line"] == "Telecom Cables 2026 (North Sea, team GeoServer) downloads: 2 layers merged, 130 objects."
     assert result["features"] == 120
     assert result["objects"] == 130
     assert_nothing_of_the_layer(result)
@@ -96,7 +97,7 @@ def test_a_picture_gives_its_size_and_not_the_png():
     result = conversation.download_result(layer, 200, PICTURE_ANSWER, 800)
     assert result["ok"] is True
     assert result["kind"] == "picture"
-    assert result["line"] == "Bathymetry Raster (North Sea, team GeoServer) downloads: a picture of 1024×939. Putting downloaded layers on the map is coming soon."
+    assert result["line"] == "Bathymetry Raster (North Sea, team GeoServer) downloads: a picture of 1024×939. Putting downloaded pictures on the map is coming soon."
     assert result["features"] == 0
     assert result["objects"] == 0
     assert_nothing_of_the_layer(result)
@@ -140,9 +141,28 @@ class Fake:
         self.downloads: list[dict] = []
         self.searches: list[str] = []
         self.measures: list[dict] = []
+        # The session host's layer API (port 50124): what was uploaded, and the table's layers by id.
+        self.uploads: list[dict] = []
+        self.host_status = 200
+        self.host_layers: dict[int, dict] = {}
+
+    def host_answer(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "POST" and path == "/layers":
+            self.uploads.append({"params": dict(request.url.params), "host": request.url.host,
+                                 "body": json.loads(request.content)})
+            if self.host_status != 200:
+                return httpx.Response(self.host_status, text="Layer upload refused")
+            return httpx.Response(200, json={"stored": True, "layerId": 7})
+        layer_id = int(path.rsplit("/", 1)[-1])
+        if layer_id not in self.host_layers:
+            return httpx.Response(404, text="Layer not found")
+        return httpx.Response(200, json=self.host_layers[layer_id])
 
     def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
+        if request.url.port == session_api.HOST_PORT:
+            return self.host_answer(request)
         if path.endswith("/init_assistant"):
             return httpx.Response(200, json={"chat_key": "k-new"})
         body = json.loads(request.content)
@@ -231,7 +251,7 @@ def test_download_of_a_layer_found_earlier_gives_its_line_as_the_reply(monkeypat
     assert fake.downloads == [{"source": "emodnet", "name": "windfarmspoly", "region": region}]
     assert len(result["downloads"]) == 1
     assert result["downloads"][0]["line"] == ("Wind Farms (Polygons) (Human Activities, EMODnet) downloads: "
-                                             + "48 shapes, 51 objects. Putting downloaded layers on the map is coming soon.")
+                                             + "48 shapes, 51 objects. It is on the map for everyone, hidden at first: turn it on in the layer menu under Other.")
     assert result["reply"] == result["downloads"][0]["line"]
     assert_nothing_of_the_layer(result["downloads"][0])
     assert result["operations"] == []
@@ -513,7 +533,7 @@ def test_voice_does_not_refuse_a_sentence_for_a_bad_region(monkeypatch):
     app_module = load_interface_app()
     calls = []
 
-    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker=""):
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker="", session=None):
         calls.append({"region": region, "problem": region_problem})
         return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": "", "downloads": [],
                 "searches": [], "conversation": ticket, "problems": []}
@@ -534,7 +554,7 @@ def test_voice_does_not_refuse_a_sentence_for_a_bad_region(monkeypatch):
 def test_the_download_time_is_not_counted_as_the_model_time(monkeypatch):
     app_module = load_interface_app()
 
-    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker=""):
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker="", session=None):
         await asyncio.sleep(0.3)
         download = conversation.download_result(WIND_FARMS, 200, SHAPES_ANSWER, 250)
         return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": download["line"],
@@ -685,7 +705,7 @@ def test_a_change_of_3_layers_waits_for_a_yes(monkeypatch):
     assert result["operations"] == []
     assert result["reply"] == "This will " + HIDE_ALL_WORDS + ". Say yes or no."
     kept = STORE["k1"]
-    assert kept["waiting"] == {"turn": 1, "operations": [{"action": "hide", "layers": MAP}]}
+    assert kept["waiting"] == {"turn": 1, "operations": [{"action": "hide", "layers": MAP}], "speaker": "Someone"}
     assert kept["changes"] == []
     assert "waits for a yes or no" in kept["history"][-1]["text"]
 
@@ -896,7 +916,7 @@ def test_a_refused_measure_passes_its_sentence_on(monkeypatch):
 def test_the_measure_time_is_not_counted_as_the_model_time(monkeypatch):
     app_module = load_interface_app()
 
-    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker=""):
+    async def fake_turn(sentence, map_layers, ticket, region, region_problem, shown=None, mode="group", speaker="", session=None):
         await asyncio.sleep(0.3)
         measured = conversation.measure_result("count", ["Wind Farms"], 200, {"line": "4.", "value": 4}, 250)
         return {"operations": [], "picks": {"geoserver": [], "emodnet": []}, "reply": "4.", "downloads": [],
@@ -921,3 +941,111 @@ def test_a_layer_on_the_map_is_measured_by_its_name_without_a_search(monkeypatch
     assert fake.measures[0]["a"] == {"map_name": "Wind Farms"}
     assert fake.measures[0]["others"] == [{"map_name": "Bathymetry"}, {"map_name": "Shipping Lanes"}]
     assert result["measures"][0]["ok"] is True
+
+
+def test_a_measure_of_a_table_layer_sends_its_own_shapes_and_says_so(monkeypatch):
+    fake = Fake([{"action": "measure", "op": "area", "a": "Bathymetry"},
+                 {"action": "answer", "operations": [], "layers": [], "reply": "About 12 km² on the table."}])
+    fake.host_layers[1] = {"id": 1, "kind": "Vector", "name": "Bathymetry", "tags": ["Polygon"], "types": [],
+                           "data": {"objects": [{"points": [[0, 0], [10, 0], [10, 10]], "types": [0]}]}}
+
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
+    session = {"host": "10.0.0.5", "table": [{"id": 1, "name": "Bathymetry"}]}
+    asyncio.run(conversation.turn("how big is the bathymetry", ["Bathymetry"], {}, None, "", None, "group", "Anna",
+                                  session))
+    sent = fake.measures[0]["a"]
+    assert sent["map_name"] == "Bathymetry"
+    assert sent["geojson"]["features"][0]["geometry"]["type"] == "Polygon"
+    assert "Bathymetry was measured on its own data on the table" in fake.messages[1]
+
+
+def test_a_download_with_a_session_uploads_to_that_host(monkeypatch):
+    fake = Fake([{"action": "download", "id": "E4", "reply": ""}])
+
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
+    session = {"host": "10.0.0.5", "table": []}
+    result = asyncio.run(conversation.turn("download the first one", ["Bathymetry"], STORE["k1"], None, "", None,
+                                           "group", "Anna", session))
+    assert fake.uploads[0]["host"] == "10.0.0.5"
+    assert fake.uploads[0]["params"]["crs"] == "dataset"
+    assert result["downloads"][0]["line"].endswith("turn it on in the layer menu under Other.")
+
+
+def test_a_download_the_host_refuses_says_it_is_not_on_the_map(monkeypatch):
+    fake = Fake([{"action": "download", "id": "E4", "reply": ""}])
+    fake.host_status = 503
+
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
+    result = asyncio.run(conversation.turn("download the first one", ["Bathymetry"], STORE["k1"], None, "", None,
+                                           "group", "Anna", {"host": "10.0.0.5", "table": []}))
+    assert "It could not be put on the map: the session host answered 503" in result["downloads"][0]["line"]
+    assert result["downloads"][0]["ok"] is True
+
+
+def test_a_mixed_layer_goes_on_the_map_as_one_layer_per_geometry(monkeypatch):
+    mixed = dict(SHAPES_ANSWER)
+    mixed["more_layers"] = [{"name": "Wind Farms (Polygons) (EMODnet) (lines)", "short": "x", "tags": ["Line"],
+                             "types": [], "data": [{"points": [[0, 0], [1, 1]], "types": [0]}]}]
+    fake = Fake([{"action": "download", "id": "E4", "reply": ""}], download_answer=mixed)
+
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
+    result = asyncio.run(conversation.turn("download the first one", ["Bathymetry"], STORE["k1"], None, "", None,
+                                           "group", "Anna", {"host": "10.0.0.5", "table": []}))
+    names = [upload["params"]["name"] for upload in fake.uploads]
+    assert names == ["Wind Farms (Polygons)", "Wind Farms (Polygons) (EMODnet) (lines)"]
+    assert fake.uploads[1]["body"]["features"][0]["geometry"]["type"] == "LineString"
+    assert "(lines): It is on the map for everyone" in result["downloads"][0]["line"]
+
+
+def test_undo_right_after_a_download_hides_the_new_layer_and_says_it_cannot_be_deleted(monkeypatch):
+    fake = Fake([{"action": "download", "id": "E4", "reply": ""}])
+
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
+    session = {"host": "10.0.0.5", "table": []}
+    first = asyncio.run(conversation.turn("download the first one", ["Bathymetry"], STORE["k1"], None, "", None,
+                                          "group", "Anna", session))
+    change = first["state"]["changes"][-1]
+    assert change["added"] == ["Wind Farms (Polygons)"]
+
+    fake.model_replies = [{"action": "undo", "reply": ""}]
+    layers = ["Bathymetry", "Wind Farms (Polygons)"]
+    second = asyncio.run(conversation.turn("undo that", layers, first["state"], None, "", ["Bathymetry", "Wind Farms (Polygons)"],
+                                           "group", "Anna", session))
+    assert second["operations"] == [{"action": "hide", "layers": ["Wind Farms (Polygons)"]}]
+    assert second["reply"].startswith("Your layer from turn 1 is hidden: Wind Farms (Polygons).")
+    assert "cannot be deleted from the session yet" in second["reply"]
+
+
+def test_a_download_the_table_already_has_records_nothing_to_undo(monkeypatch):
+    fake = Fake([{"action": "download", "id": "E4", "reply": ""}])
+
+    def fake_client(**kwargs):
+        return REAL_CLIENT(transport=httpx.MockTransport(fake.answer), **kwargs)
+
+    monkeypatch.setattr(conversation.httpx, "AsyncClient", fake_client)
+    monkeypatch.setattr(conversation, "VOICE_PROMPT_PATH", str(HERE / "voice-prompt.json"))
+    session = {"host": "10.0.0.5", "table": [{"id": 3, "name": "Wind Farms (Polygons)"}]}
+    result = asyncio.run(conversation.turn("download the first one", ["Bathymetry"], STORE["k1"], None, "", None,
+                                           "group", "Anna", session))
+    assert result["state"]["changes"] == []
+    assert fake.uploads == []

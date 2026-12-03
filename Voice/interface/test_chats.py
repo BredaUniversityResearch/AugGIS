@@ -1,5 +1,5 @@
 """Tests for the two chats: the private chat may only ask, the group chat says who spoke, undo takes back the
-speaker's own change, a map reset ends undo, and making layers is coming soon.
+speaker's own change, a map reset ends undo, and a made layer goes on the map.
 
     python -m pytest Voice/interface
 
@@ -76,15 +76,63 @@ def test_the_private_chat_refuses_to_make_a_layer(monkeypatch):
     assert result["reply"] == conversation.PRIVATE_REPLIES["plan"]
 
 
-def test_making_a_layer_is_coming_soon_and_says_what_it_would_make(monkeypatch):
-    fake = FakeModel([PLAN, ANSWER])
+class FakeModelAndServices(FakeModel):
+    """FakeModel, plus the search service's /plan and the session host's POST /layers."""
+
+    def __init__(self, replies: list[dict], plan_status: int = 200):
+        super().__init__(replies)
+        self.plans: list[dict] = []
+        self.uploads: list[dict] = []
+        self.plan_status = plan_status
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        if request.url.port == 50124:
+            self.uploads.append({"params": dict(request.url.params), "body": json.loads(request.content)})
+            return httpx.Response(200, json={"stored": True, "layerId": 12})
+        if request.url.path == "/plan":
+            self.plans.append(json.loads(request.content))
+            if self.plan_status != 200:
+                return httpx.Response(self.plan_status, json={"error": "Bathymetry has no points to make a heatmap of."})
+            return httpx.Response(200, json={
+                "kind": "shapes", "title": "Peaks", "value": 3, "unit": "peaks", "line": "3 peaks of the heatmap.",
+                "details": [], "steps": [{"line": "A heatmap of Bathymetry."}, {"line": "3 peaks of the heatmap."}],
+                "layer": {"name": "Peaks", "short": "Peaks", "tags": ["Point"], "types": [{"name": "Peak"}],
+                          "data": [{"points": [[1, 2]], "types": [0]}]},
+                "objects": 3, "took_ms": 900})
+        return super().answer(request)
+
+
+def test_making_a_layer_runs_the_plan_and_puts_the_layer_on_the_map(monkeypatch):
+    fake = FakeModelAndServices([PLAN, ANSWER])
     result = say(monkeypatch, fake, "make a heatmap of bathymetry and its peaks", {}, "group", "Anna")
+    assert fake.plans[0]["layers"] == {"wrecks": {"map_name": "Bathymetry"}}
+    assert fake.plans[0]["steps"] == PLAN["steps"]
     made = result["measures"][0]
     assert made["ok"] is True
-    assert made["value"] is None
-    assert made["line"] == "Coming soon: a heatmap of Bathymetry (5,000 m radius), then the peaks of that."
+    assert made["value"] == 3
+    assert made["line"].startswith("A heatmap of Bathymetry. 3 peaks of the heatmap. It is on the map for everyone")
     assert made["plan_ops"] == ["heatmap", "peaks"]
-    assert "coming soon" in fake.messages[1]
+    assert fake.uploads[0]["params"]["name"] == "Peaks"
+    assert fake.uploads[0]["body"]["features"][0]["geometry"] == {"type": "Point", "coordinates": [1, 2]}
+    assert "Your plan made a new layer" in fake.messages[1]
+
+
+def test_a_plan_the_search_refuses_puts_nothing_on_the_map(monkeypatch):
+    fake = FakeModelAndServices([PLAN, ANSWER], plan_status=422)
+    result = say(monkeypatch, fake, "make a heatmap of bathymetry", {}, "group", "Anna")
+    made = result["measures"][0]
+    assert made["ok"] is False
+    assert made["line"].startswith("Not made. ")
+    assert fake.uploads == []
+
+
+def test_turning_on_a_layer_not_in_the_list_does_not_claim_it_was_done(monkeypatch):
+    show = {"action": "answer", "operations": [{"action": "show", "layers": ["Heatmap (computed)"]}], "layers": [],
+            "reply": "I have turned on the heatmap for you."}
+    result = say(monkeypatch, FakeModel([show]), "turn on the heatmap", {}, "group", "Anna")
+    assert result["operations"] == []
+    assert result["reply"] == conversation.NOT_ON_MAP_REPLY
+    assert "not on the map" in result["problems"][-1]
 
 
 def test_the_group_chat_changes_the_map_and_says_who_spoke(monkeypatch):
@@ -125,3 +173,97 @@ def test_a_map_reset_is_a_turn_and_ends_undo(monkeypatch):
     assert done["state"]["changes"] == []
     assert done["state"]["turn"] == 2
     assert "can no longer be undone" in done["state"]["history"][-1]["text"]
+
+
+def test_a_plan_that_makes_two_geometries_puts_both_on_the_map(monkeypatch):
+    fake = FakeModelAndServices([PLAN, ANSWER])
+    real_answer = fake.answer
+
+    def with_split(request):
+        response = real_answer(request)
+        if request.url.path == "/plan":
+            body = response.json()
+            body["more_layers"] = [{"name": "Peaks (lines) (computed)", "short": "Peaks (lines) (computed)",
+                                    "tags": ["Line"], "types": [], "data": [{"points": [[0, 0], [1, 1]], "types": [0]}]}]
+            return httpx.Response(200, json=body)
+        return response
+
+    fake.answer = with_split
+    result = say(monkeypatch, fake, "merge them", {}, "group", "Anna")
+    assert [upload["params"]["name"] for upload in fake.uploads] == ["Peaks", "Peaks (lines) (computed)"]
+    assert "Peaks (lines) (computed): It is on the map" in result["measures"][0]["line"]
+
+
+MERGE_PLAN = {"action": "plan", "layers": {"a": "Bathymetry", "b": "Cables"},
+              "steps": [{"op": "buffer", "of": "b", "distance": 500, "as": "near"},
+                        {"op": "merge", "of": "a", "with": "near"}]}
+
+
+def test_a_merge_nobody_asked_for_goes_back_to_the_model_and_makes_nothing(monkeypatch):
+    fake = FakeModelAndServices([MERGE_PLAN, ANSWER])
+    result = say(monkeypatch, fake, "the wreck locations", {}, "group", "Anna")
+    assert fake.plans == []
+    assert fake.uploads == []
+    assert "did not ask to merge" in fake.messages[1]
+    assert "merge nobody asked for" in result["problems"][-1]
+
+
+def test_a_merge_the_sentence_asks_for_runs(monkeypatch):
+    fake = FakeModelAndServices([MERGE_PLAN, ANSWER])
+    say(monkeypatch, fake, "merge the cables zone and bathymetry into one layer", {}, "group", "Anna")
+    assert len(fake.plans) == 1
+
+
+def test_a_made_layer_is_recorded_under_its_short_name(monkeypatch):
+    fake = FakeModelAndServices([PLAN, ANSWER])
+    real_answer = fake.answer
+
+    def with_short(request):
+        response = real_answer(request)
+        if request.url.path == "/plan":
+            body = response.json()
+            body["layer"]["name"] = "Peaks of Heatmap of Worldwide wreck locations (EMODnet) (computed)"
+            body["layer"]["short"] = "Peaks of Heatmap… (computed)"
+            return httpx.Response(200, json=body)
+        return response
+
+    fake.answer = with_short
+    result = say(monkeypatch, fake, "make a heatmap of bathymetry and its peaks", {}, "group", "Anna")
+    assert fake.uploads[0]["params"]["short"] == "Peaks of Heatmap… (computed)"
+    assert result["state"]["changes"][-1]["added"] == ["Peaks of Heatmap… (computed)"]
+
+
+def test_the_history_keeps_only_the_newest_entries_that_fit():
+    history = []
+    for number in range(400):
+        history.append({"who": "auggis", "text": "Turn " + str(number) + " " + "x" * 200})
+    text = conversation.history_lines(history)
+    assert len(text.encode("utf-8")) <= conversation.MAX_HISTORY_BYTES + 200
+    assert text.startswith(conversation.HISTORY_CUT)
+    assert "Turn 399 " in text
+    assert "Turn 0 " not in text
+
+
+def test_a_short_history_is_written_whole():
+    history = [{"who": "auggis", "text": "hello"}, {"who": "model", "text": "{}"}]
+    assert conversation.history_lines(history) == "AugGIS: hello\nYou: {}"
+
+
+def test_only_the_asker_can_say_yes(monkeypatch):
+    confirm = dict(HIDE, confirm=True)
+    asked = say(monkeypatch, FakeModel([confirm]), "hide bathymetry", {}, "group", "Anna")
+    assert asked["kind"] == "confirm"
+    other = say(monkeypatch, FakeModel([{"action": "yes", "reply": ""}]), "yes", asked["state"], "group", "Ben")
+    assert other["operations"] == []
+    assert "Only Anna" in other["reply"]
+    own = say(monkeypatch, FakeModel([{"action": "yes", "reply": ""}]), "yes", other["state"], "group", "Anna")
+    assert own["operations"] == [{"action": "hide", "layers": ["Bathymetry"]}]
+
+
+def test_undo_naming_a_turn_that_changed_nothing_takes_back_the_latest_change(monkeypatch):
+    first = say(monkeypatch, FakeModel([HIDE]), "hide bathymetry", {}, "group", "Anna")
+    asked = say(monkeypatch, FakeModel([ANSWER]), "how big is it", first["state"], "group", "Anna")
+    result = say(monkeypatch, FakeModel([{"action": "undo", "turn": 2, "reply": ""}]), "undo that", asked["state"],
+                 "group", "Anna")
+    assert result["operations"] == [{"action": "show", "layers": ["Bathymetry"]}]
+    assert result["reply"].startswith("Turn 2 changed nothing, so the latest change was undone. Undid your change from turn 1")
