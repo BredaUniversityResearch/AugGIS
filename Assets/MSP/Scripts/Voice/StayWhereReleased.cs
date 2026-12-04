@@ -1,21 +1,13 @@
 using POV_Unity;
 using UnityEngine;
-using UnityEngine.UI;
 
 /// <summary>
-/// Puts the voice panel beside the layer menu, facing the same way, when the session starts, then leaves it
-/// wherever the player puts it: it does not follow the head. Nothing is kept between sessions.
-/// It waits until the layer menu is drawn and has stopped moving, because the menu is still being put in
-/// place around the table during its first moments. Without a settled layer menu after a few seconds, the
-/// panel goes in front of the player instead.
+/// Places the voice panel beside the layer menu when the layer menu opens, or in front of the
+/// player's head if no layer menu exists. Once placed, the panel stays wherever the player moves it.
 /// </summary>
 public class StayWhereReleased : MonoBehaviour
 {
 	private const float GAP_METRES = 0.08f;
-	private const float WAIT_FOR_LAYER_MENU_SECONDS = 10f;
-	// The layer menu counts as settled once its corner has moved less than this for SETTLED_SECONDS.
-	private const float STILL_METRES = 0.005f;
-	private const float SETTLED_SECONDS = 0.5f;
 
 	[SerializeField]
 	private float m_distance = 0.65f;
@@ -23,83 +15,68 @@ public class StayWhereReleased : MonoBehaviour
 	[SerializeField]
 	private float m_drop = 0.08f;
 
+	private LayerMenu m_layerMenu;
 	private bool m_placed;
-	private float m_waitedSeconds;
-	private Vector3 m_lastLayerMenuCorner;
-	private float m_stillSeconds;
 
-	// In Update, not Start: the head's position is only known once tracking has started, and the layer menu
-	// only appears once the map is loaded.
-	private void Update()
+	private void OnEnable()
 	{
 		if (m_placed)
 		{
 			return;
 		}
+
+		m_layerMenu = FindAnyObjectByType<LayerMenu>(FindObjectsInactive.Include);
+		if (m_layerMenu != null)
+		{
+			m_layerMenu.MenuEnabledEvent.AddListener(OnLayerMenuEnabled);
+			if (m_layerMenu.isActiveAndEnabled && CanvasRectOf(m_layerMenu.transform) != null)
+			{
+				TryPlaceBesideLayerMenu();
+			}
+			return;
+		}
+
 		Camera head = Camera.main;
-		if (head == null)
+		if (head != null)
+		{
+			m_placed = true;
+			PlaceInFront(head.transform);
+		}
+	}
+
+	private void OnDisable()
+	{
+		if (m_layerMenu != null)
+		{
+			m_layerMenu.MenuEnabledEvent.RemoveListener(OnLayerMenuEnabled);
+		}
+	}
+
+	private void OnLayerMenuEnabled()
+	{
+		if (m_placed)
 		{
 			return;
 		}
+		TryPlaceBesideLayerMenu();
+	}
 
-		RectTransform layerRect = ShownLayerMenuCanvas();
-		if (layerRect != null && HasSettled(layerRect))
-		{
-			m_placed = PlaceBeside(layerRect);
-			if (m_placed)
-			{
-				return;
-			}
-		}
-
-		m_waitedSeconds += Time.deltaTime;
-		if (m_waitedSeconds < WAIT_FOR_LAYER_MENU_SECONDS)
+	private void TryPlaceBesideLayerMenu()
+	{
+		if (m_layerMenu == null)
 		{
 			return;
 		}
-		m_placed = true;
-		PlaceInFront(head.transform);
-	}
-
-	// The canvas of a layer menu that is drawing something. The layer menu component stays active while its
-	// menu is hidden, so a shown graphic is what tells a visible menu apart.
-	private static RectTransform ShownLayerMenuCanvas()
-	{
-		LayerMenu[] layerMenus = FindObjectsByType<LayerMenu>(FindObjectsSortMode.None);
-		foreach (LayerMenu layerMenu in layerMenus)
+		RectTransform layerRect = CanvasRectOf(m_layerMenu.transform);
+		if (layerRect == null)
 		{
-			if (!layerMenu.isActiveAndEnabled)
-			{
-				continue;
-			}
-			Graphic shownGraphic = layerMenu.GetComponentInChildren<Graphic>();
-			if (shownGraphic == null)
-			{
-				continue;
-			}
-			RectTransform canvasRect = CanvasRectOf(layerMenu.transform);
-			if (canvasRect != null)
-			{
-				return canvasRect;
-			}
+			return;
 		}
-		return null;
-	}
-
-	private bool HasSettled(RectTransform a_layerRect)
-	{
-		Vector3[] corners = new Vector3[4];
-		a_layerRect.GetWorldCorners(corners);
-		Vector3 corner = corners[2];
-		float moved = Vector3.Distance(corner, m_lastLayerMenuCorner);
-		m_lastLayerMenuCorner = corner;
-		if (moved > STILL_METRES)
+		if (PlaceBeside(layerRect))
 		{
-			m_stillSeconds = 0f;
-			return false;
+			m_placed = true;
+			m_layerMenu.MenuEnabledEvent.RemoveListener(OnLayerMenuEnabled);
 		}
-		m_stillSeconds += Time.deltaTime;
-		return m_stillSeconds >= SETTLED_SECONDS;
 	}
 
 	private bool PlaceBeside(RectTransform a_layerRect)
@@ -110,7 +87,6 @@ public class StayWhereReleased : MonoBehaviour
 			return false;
 		}
 
-		// Turn the panel so its canvas faces the way the layer menu's canvas does.
 		Quaternion turn = a_layerRect.rotation * Quaternion.Inverse(ownRect.rotation);
 		transform.rotation = turn * transform.rotation;
 
@@ -119,7 +95,6 @@ public class StayWhereReleased : MonoBehaviour
 		Vector3[] ownCorners = new Vector3[4];
 		ownRect.GetWorldCorners(ownCorners);
 
-		// Corners run bottom-left, top-left, top-right, bottom-right.
 		Vector3 right = (layerCorners[3] - layerCorners[0]).normalized;
 		Vector3 layerRightEdge = (layerCorners[2] + layerCorners[3]) * 0.5f;
 		float ownHalfWidth = Vector3.Distance(ownCorners[0], ownCorners[3]) * 0.5f;

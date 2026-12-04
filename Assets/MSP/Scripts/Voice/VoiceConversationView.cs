@@ -4,12 +4,7 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// The voice panel's conversation: every sentence as a scrolling list of bubbles, what you said and
-/// under it the reply with what changed on the map. Replies are text, not buttons, so a finger can
-/// drag the list anywhere without pressing one. Each chat (group, private) has its own list, and only
-/// the open one is shown. A banner at the top of a list says who cleared it and when, and a notice in
-/// the list says who reset the map. What each
-/// sentence did in detail is in the details drawer (VoiceDetailsView).
+/// The voice panel's conversation: one scrolling list of turn bubbles per chat; only the open chat's list is shown.
 /// </summary>
 public class VoiceConversationView : MonoBehaviour
 {
@@ -273,11 +268,21 @@ public class VoiceConversationView : MonoBehaviour
 			{
 				sb.Append($"{VoiceText.Plain(download.line)}\n");
 			}
+			foreach (VoiceMeasure measure in a_turn.response.measures)
+			{
+				sb.Append($"{VoiceText.Plain(measure.line)}\n");
+			}
 		}
 		// An answer that changed nothing says nothing about the map, so it does not read as a failure.
-		if (a_turn.applied != VoiceLayerCommands.NOTHING_APPLIED)
+		bool hasApplied = a_turn.applied != VoiceLayerCommands.NOTHING_APPLIED;
+		if (hasApplied)
 		{
 			sb.Append($"<size=85%>On the map: {a_turn.applied}</size>");
+		}
+		// A turn with no reply and no change still gets a line instead of an empty bubble.
+		if (sb.Length == 0)
+		{
+			sb.Append("<i>no answer came back</i>");
 		}
 		return sb.ToString().TrimEnd('\n');
 	}

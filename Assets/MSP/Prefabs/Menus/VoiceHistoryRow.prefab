@@ -277,7 +277,6 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::VoiceHistoryRow
   m_button: {fileID: 7208252904876876191}
-  m_interactable: {fileID: 620252535297392618}
   m_text: {fileID: 4134566105175108213}
   m_subtitleText: {fileID: 4337153780890247990}
   m_selectedMarker: {fileID: 5624321911770471184}

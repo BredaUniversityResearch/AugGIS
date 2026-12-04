@@ -21,18 +21,18 @@ public class VoiceHistoryEntry
 	private const string GEOSERVER_NAME = "Team GeoServer";
 	private const string EMODNET_NAME = "EMODnet";
 
-	private const string GEOSERVER_COLOUR = "#2BB3A3";
-	private const string EMODNET_COLOUR = "#5B8DEF";
-	private const string PICKED_COLOUR = "#F2A33A";
-	private const string OUTSIDE_COLOUR = "#8A8F98";
+	private const string GEOSERVER_COLOUR = VoiceColours.GEOSERVER;
+	private const string EMODNET_COLOUR = VoiceColours.EMODNET;
+	private const string PICKED_COLOUR = VoiceColours.ACCENT;
+	private const string OUTSIDE_COLOUR = VoiceColours.MUTED;
 
-	private const string SEARCH_KIND_COLOUR = PICKED_COLOUR;
-	private const string DOWNLOAD_KIND_COLOUR = EMODNET_COLOUR;
-	private const string MAP_KIND_COLOUR = "#58C27D";
-	private const string PICK_KIND_COLOUR = "#B9C0CC";
-	private const string MEASURE_KIND_COLOUR = "#C792EA";
-	private const string MADE_KIND_COLOUR = "#F58231";
-	private const string FAILED_KIND_COLOUR = "#E2574C";
+	private const string SEARCH_KIND_COLOUR = VoiceColours.ACCENT;
+	private const string DOWNLOAD_KIND_COLOUR = VoiceColours.EMODNET;
+	private const string MAP_KIND_COLOUR = VoiceColours.MAP_KIND;
+	private const string PICK_KIND_COLOUR = VoiceColours.SUBTLE;
+	private const string MEASURE_KIND_COLOUR = VoiceColours.MEASURE_KIND;
+	private const string MADE_KIND_COLOUR = VoiceColours.MADE_KIND;
+	private const string FAILED_KIND_COLOUR = VoiceColours.BAD;
 
 	public EKind kind;
 
@@ -280,6 +280,8 @@ public class VoiceHistoryEntry
 				return "Hid";
 			case VoiceWords.ACTION_TOGGLE:
 				return "Switched";
+			case VoiceWords.ACTION_COLOUR:
+				return "Coloured";
 			default:
 				return a_action;
 		}

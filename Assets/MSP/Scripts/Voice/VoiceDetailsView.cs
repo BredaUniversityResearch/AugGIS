@@ -6,12 +6,8 @@ using UnityEngine;
 using UnityEngine.UI;
 
 /// <summary>
-/// The voice panel's drawer on the right, shown when Details is on. Two tabs. History lists everything
-/// AugGIS did in the open chat, one row per action, oldest at the top; pressing a row shows its details
-/// on the right: a search's layers from both servers, a download's counts, a measure, a made layer, a
-/// change to the map, or what failed. Rows of the other chat are kept but hidden, so switching chats
-/// shows each one's own actions. Sources lists the map servers and the voice services, from a health
-/// check. The Guide is a column of its own on the left (VoiceGuidePanel).
+/// The details drawer: a paged History tab (one row per action in the open chat) and a Sources tab
+/// (health of the servers and voice service).
 /// </summary>
 public class VoiceDetailsView : MonoBehaviour
 {
@@ -34,7 +30,19 @@ public class VoiceDetailsView : MonoBehaviour
 	private GameObject m_sourcesView;
 
 	[SerializeField]
-	private ScrollRect m_historyScroll;
+	private Transform m_historyListParent;
+
+	[SerializeField]
+	private int m_historyPageSize = 7;
+
+	[SerializeField]
+	private CustomXRButton m_prevPageButton;
+
+	[SerializeField]
+	private CustomXRButton m_nextPageButton;
+
+	[SerializeField]
+	private TMP_Text m_pageLabel;
 
 	[SerializeField]
 	private VoiceHistoryRow m_rowPrefab;
@@ -48,21 +56,17 @@ public class VoiceDetailsView : MonoBehaviour
 	[SerializeField]
 	private TMP_Text m_sourcesText;
 
-	/// <summary>Raised when the Sources tab is opened, so the panel can check the services again.</summary>
+	/// <summary>Raised when the Sources tab is opened, so the panel can check the voice service again.</summary>
 	public event Action SourcesOpened;
 
 	private const string NO_ENTRY = "<b>Nothing yet in this chat</b>\n\nEach search, measure, made layer, download and change to the map gets a row on the left. Press a row to see it here.";
 
-	private List<VoiceHistoryEntry> m_entries = new List<VoiceHistoryEntry>();
-	private List<VoiceHistoryRow> m_rows = new List<VoiceHistoryRow>();
-	// The chat each row belongs to, by the same index.
-	private List<EVoiceChat> m_rowChats = new List<EVoiceChat>();
+	private readonly List<VoiceHistoryEntry> m_entries = new List<VoiceHistoryEntry>();
+	private readonly List<VoiceHistoryRow> m_rows = new List<VoiceHistoryRow>();
+	private readonly List<EVoiceChat> m_rowChats = new List<EVoiceChat>();
 	private int m_selectedIndex = -1;
 	private EVoiceChat m_openChat = EVoiceChat.Group;
-
-	// The frame the list was last scrolled by code. ScrollRect reports the move a frame later, and
-	// that move is not a finger dragging.
-	private int m_scrolledByCodeFrame = -1;
+	private int m_currentPage;
 
 	private void Awake()
 	{
@@ -70,10 +74,18 @@ public class VoiceDetailsView : MonoBehaviour
 		m_historyTabButton.OnPressOff.AddListener(OnHistoryTabPressed);
 		m_sourcesTabButton.OnPressOn.AddListener(OnSourcesTabPressed);
 		m_sourcesTabButton.OnPressOff.AddListener(OnSourcesTabPressed);
-		m_historyScroll.onValueChanged.AddListener(OnHistoryScrolled);
+		if (m_prevPageButton != null)
+		{
+			m_prevPageButton.OnPress.AddListener(OnPrevPagePressed);
+		}
+		if (m_nextPageButton != null)
+		{
+			m_nextPageButton.OnPress.AddListener(OnNextPagePressed);
+		}
 		m_detailText.text = NO_ENTRY;
 		m_sourcesText.text = "Checking...";
 		ShowHistoryTab();
+		RefreshHistoryPage();
 	}
 
 	public void AddTurn(VoiceTurn a_turn, int a_turnNumber, EVoiceChat a_chat)
@@ -88,10 +100,10 @@ public class VoiceDetailsView : MonoBehaviour
 		{
 			int index = m_entries.Count;
 			m_entries.Add(entry);
-			VoiceHistoryRow row = Instantiate(m_rowPrefab, m_historyScroll.content);
-			row.Setup(index, entry, m_historyScroll.viewport);
+			VoiceHistoryRow row = Instantiate(m_rowPrefab, m_historyListParent);
+			row.Setup(index, entry);
 			row.Pressed += Select;
-			row.gameObject.SetActive(a_chat == m_openChat);
+			row.gameObject.SetActive(false);
 			m_rows.Add(row);
 			m_rowChats.Add(a_chat);
 		}
@@ -100,54 +112,74 @@ public class VoiceDetailsView : MonoBehaviour
 		{
 			return;
 		}
-		// The first new entry is the one a search turn is about; a download comes after its search.
-		Select(m_entries.Count - entries.Count);
-		ScrollHistoryToBottom();
+
+		int firstNew = m_entries.Count - entries.Count;
+		m_currentPage = LastPageIndex();
+		RefreshHistoryPage();
+		Select(firstNew);
 	}
 
-	/// <summary>Shows only the rows of one chat.</summary>
 	public void ShowChat(EVoiceChat a_chat)
 	{
 		m_openChat = a_chat;
-		int lastShown = -1;
-		for (int index = 0; index < m_rows.Count; index++)
+		List<int> chatIndices = IndicesForChat(a_chat);
+		if (chatIndices.Count == 0)
 		{
-			bool isShown = m_rowChats[index] == a_chat;
-			m_rows[index].gameObject.SetActive(isShown);
-			if (isShown)
-			{
-				lastShown = index;
-			}
-		}
-		if (lastShown < 0)
-		{
+			m_currentPage = 0;
+			RefreshHistoryPage();
 			Unselect();
 			return;
 		}
-		Select(lastShown);
-		ScrollHistoryToBottom();
+
+		m_currentPage = LastPageIndex();
+		RefreshHistoryPage();
+		Select(chatIndices[chatIndices.Count - 1]);
 	}
 
-	/// <summary>Removes every row of one chat.</summary>
 	public void Clear(EVoiceChat a_chat)
 	{
+		VoiceHistoryEntry keptSelection = null;
+		if (a_chat != m_openChat && m_selectedIndex >= 0 && m_selectedIndex < m_entries.Count)
+		{
+			keptSelection = m_entries[m_selectedIndex];
+		}
+
 		for (int index = m_rows.Count - 1; index >= 0; index--)
 		{
 			if (m_rowChats[index] != a_chat)
 			{
 				continue;
 			}
+			m_rows[index].gameObject.SetActive(false);
 			Destroy(m_rows[index].gameObject);
 			m_rows.RemoveAt(index);
 			m_entries.RemoveAt(index);
 			m_rowChats.RemoveAt(index);
 		}
-		// The rows left have new indexes, so each is told its own again.
 		for (int index = 0; index < m_rows.Count; index++)
 		{
-			m_rows[index].Setup(index, m_entries[index], m_historyScroll.viewport);
+			m_rows[index].Setup(index, m_entries[index]);
 		}
-		Unselect();
+
+		if (a_chat == m_openChat)
+		{
+			m_currentPage = 0;
+			Unselect();
+		}
+		else
+		{
+			m_selectedIndex = -1;
+			if (keptSelection != null)
+			{
+				int keptIndex = m_entries.IndexOf(keptSelection);
+				if (keptIndex >= 0)
+				{
+					m_selectedIndex = keptIndex;
+					m_rows[keptIndex].SetSelected(true);
+				}
+			}
+		}
+		RefreshHistoryPage();
 	}
 
 	private void Unselect()
@@ -160,7 +192,6 @@ public class VoiceDetailsView : MonoBehaviour
 		m_detailText.text = NO_ENTRY;
 	}
 
-	/// <summary>Opens the History tab.</summary>
 	public void OpenHistory()
 	{
 		ShowTab(m_historyView);
@@ -170,7 +201,6 @@ public class VoiceDetailsView : MonoBehaviour
 	{
 		if (a_index < 0 || a_index >= m_rows.Count)
 		{
-			// A press that landed in the same frame as New conversation, on a row that is about to go.
 			return;
 		}
 		if (m_selectedIndex >= 0 && m_selectedIndex < m_rows.Count)
@@ -186,19 +216,19 @@ public class VoiceDetailsView : MonoBehaviour
 		m_detailScroll.verticalNormalizedPosition = 1f;
 	}
 
-	/// <param name="a_health">The interface's health answer, or null when it did not answer.</param>
-	public void ShowHealth(VoiceHealth a_health)
+	public void ShowHealth(VoiceHealth a_health, string a_error = "")
 	{
 		string checkedAt = DateTime.Now.ToString("HH:mm:ss");
 		if (a_health == null)
 		{
-			m_sourcesText.text = $"<b>No answer from the voice interface</b>\n\nSo it is not known which map servers answer. Checked {checkedAt}.";
+			string reason = string.IsNullOrEmpty(a_error) ? "No answer from the voice service" : a_error;
+			m_sourcesText.text = $"<b>{VoiceText.Plain(reason)}</b>\n\nSo it is not known which map servers answer. Checked {checkedAt}.";
 			return;
 		}
 
 		StringBuilder sb = new StringBuilder();
 		sb.Append("<b>Map servers</b>\n");
-		sb.Append($"<size=85%>The catalogue the voice searches: {a_health.catalogue_layers} layers.</size>\n\n");
+		sb.Append($"<size=85%>The catalogue the voice service searches: {a_health.catalogue_layers} layers.</size>\n\n");
 		if (a_health.sources == null || a_health.sources.Count == 0)
 		{
 			sb.Append("The search service did not say which servers it read.\n");
@@ -212,13 +242,12 @@ public class VoiceDetailsView : MonoBehaviour
 			}
 		}
 
-		sb.Append("\n<b>Voice services</b>\n");
-		sb.Append($"interface {a_health.interfaceState}\nspeech {a_health.whisper}\nsearch {a_health.search}\n");
+		sb.Append("\n<b>Voice service</b>\n");
+		sb.Append($"service {a_health.interfaceState}\nspeech {a_health.whisper}\nsearch {a_health.search}\n");
 		sb.Append($"\n<size=85%>Checked {checkedAt}. Opening this tab checks again.</size>");
 		m_sourcesText.text = sb.ToString();
 	}
 
-	// The search service gives a count, or a count and why it came from the saved list.
 	private static string DescribeSource(string a_server, string a_count, bool a_hasGeoServerLogin)
 	{
 		string line = $"{VoiceText.Plain(a_server)}: {VoiceText.Plain(a_count)}";
@@ -236,6 +265,85 @@ public class VoiceDetailsView : MonoBehaviour
 			line += ", no login, so its downloads are refused";
 		}
 		return line;
+	}
+
+	private void OnPrevPagePressed()
+	{
+		if (m_currentPage > 0)
+		{
+			m_currentPage--;
+			RefreshHistoryPage();
+		}
+	}
+
+	private void OnNextPagePressed()
+	{
+		if (m_currentPage < LastPageIndex())
+		{
+			m_currentPage++;
+			RefreshHistoryPage();
+		}
+	}
+
+	private List<int> IndicesForChat(EVoiceChat a_chat)
+	{
+		List<int> indices = new List<int>();
+		for (int index = 0; index < m_rowChats.Count; index++)
+		{
+			if (m_rowChats[index] == a_chat)
+			{
+				indices.Add(index);
+			}
+		}
+		return indices;
+	}
+
+	private int PageSize
+	{
+		get { return Mathf.Max(1, m_historyPageSize); }
+	}
+
+	private int LastPageIndex()
+	{
+		List<int> indices = IndicesForChat(m_openChat);
+		if (indices.Count == 0)
+		{
+			return 0;
+		}
+		return (indices.Count - 1) / PageSize;
+	}
+
+	private void RefreshHistoryPage()
+	{
+		List<int> chatIndices = IndicesForChat(m_openChat);
+		int pageCount = Mathf.Max(1, (chatIndices.Count + PageSize - 1) / PageSize);
+		m_currentPage = Mathf.Clamp(m_currentPage, 0, pageCount - 1);
+
+		int start = m_currentPage * PageSize;
+		int end = Mathf.Min(start + PageSize, chatIndices.Count);
+		HashSet<int> visible = new HashSet<int>();
+		for (int i = start; i < end; i++)
+		{
+			visible.Add(chatIndices[i]);
+		}
+
+		for (int index = 0; index < m_rows.Count; index++)
+		{
+			m_rows[index].gameObject.SetActive(visible.Contains(index));
+		}
+
+		if (m_prevPageButton != null)
+		{
+			m_prevPageButton.isInteractable = m_currentPage > 0;
+		}
+		if (m_nextPageButton != null)
+		{
+			m_nextPageButton.isInteractable = m_currentPage < pageCount - 1;
+		}
+		if (m_pageLabel != null)
+		{
+			m_pageLabel.text = $"{m_currentPage + 1} / {pageCount}";
+		}
 	}
 
 	private void OnHistoryTabPressed()
@@ -271,27 +379,5 @@ public class VoiceDetailsView : MonoBehaviour
 			return $"<b><u>{a_name}</u></b>";
 		}
 		return a_name;
-	}
-
-	private void ScrollHistoryToBottom()
-	{
-		LayoutRebuilder.ForceRebuildLayoutImmediate(m_historyScroll.content);
-		m_historyScroll.StopMovement();
-		m_historyScroll.verticalNormalizedPosition = 0f;
-		m_scrolledByCodeFrame = Time.frameCount;
-	}
-
-	// A finger moving the list is dragging, not pressing, so a hold that started under it is stopped.
-	private void OnHistoryScrolled(Vector2 a_position)
-	{
-		bool movedByCode = Time.frameCount <= m_scrolledByCodeFrame + 1;
-		if (movedByCode)
-		{
-			return;
-		}
-		foreach (VoiceHistoryRow row in m_rows)
-		{
-			row.CancelPress();
-		}
 	}
 }
