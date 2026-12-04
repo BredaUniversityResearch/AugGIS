@@ -67,8 +67,8 @@ namespace MSP.Scripts.GisData
 
 	/// <summary>
 	/// Streams a GeoJSON file into runtime VectorObjects, one feature at a time, and
-	/// hands each object to a sink so the caller decides what to do with it (S3c will
-	/// write rows to the database instead of holding them all).
+	/// hands each object to a sink so the caller decides what to do with it (the upload
+	/// writes them to the database as rows instead of holding them all).
 	///
 	/// Mapping (matches what VectorLayer/VectorObject expect):
 	///  - Point / MultiPoint -> layer tag "Point", one object per point
@@ -95,6 +95,7 @@ namespace MSP.Scripts.GisData
 		private readonly Action<VectorObject> m_sink;
 		private readonly GeoJsonConversionResult m_result = new GeoJsonConversionResult();
 		private readonly Dictionary<string, int> m_typeIndices = new Dictionary<string, int>();
+		private readonly HashSet<string> m_typesWithGivenColour = new HashSet<string>();
 
 		private GeoJsonLayerConverter(GeoJsonConversionOptions a_options, Action<VectorObject> a_sink)
 		{
@@ -418,39 +419,56 @@ namespace MSP.Scripts.GisData
 					name = value.Type == JTokenType.String ? (string)value : value.ToString(Formatting.None);
 			}
 
+			string given = GivenColour(a_properties);
+
 			if (m_typeIndices.TryGetValue(name, out int index))
+			{
+				//The type's first feature may have had no colour of its own; a later one that has one sets it
+				bool firstColourGiven = given != null && !m_typesWithGivenColour.Contains(name);
+				if (firstColourGiven)
+				{
+					LayerTypeColour.Set(m_result.Types[index], given);
+					m_typesWithGivenColour.Add(name);
+				}
 				return index;
+			}
 
 			index = m_result.Types.Count;
 			m_typeIndices[name] = index;
-			string colour = TypeColour(a_properties, index);
-			//The display methods read a type's colour from polygonColor, lineColor or pointColor, not "colour"
-			m_result.Types.Add(new JObject
+			string colour = given;
+			if (colour != null)
 			{
-				["name"] = name,
-				["colour"] = colour,
-				["polygonColor"] = colour,
-				["lineColor"] = colour,
-				["pointColor"] = colour
-			});
+				m_typesWithGivenColour.Add(name);
+			}
+			else if (m_options.Colour != null)
+			{
+				colour = m_options.Colour;
+			}
+			else
+			{
+				colour = DefaultPalette[index % DefaultPalette.Length];
+			}
+
+			JObject type = new JObject();
+			type["name"] = name;
+			LayerTypeColour.Set(type, colour);
+			m_result.Types.Add(type);
 			return index;
 		}
 
-		//A feature may carry its type's colour itself (the voice helper sends the source's legend colour);
-		//otherwise the upload's colour, otherwise the palette
-		private string TypeColour(JObject a_properties, int a_index)
+		private static string GivenColour(JObject a_properties)
 		{
 			JToken given = a_properties?[TypeColourProperty];
-			bool hasGiven = given != null && given.Type == JTokenType.String;
-			if (hasGiven)
+			if (given == null || given.Type != JTokenType.String)
 			{
-				return (string)given;
+				return null;
 			}
-			if (m_options.Colour != null)
+			string text = (string)given;
+			if (!LayerTypeColour.IsColour(text))
 			{
-				return m_options.Colour;
+				return null;
 			}
-			return DefaultPalette[a_index % DefaultPalette.Length];
+			return text;
 		}
 	}
 }

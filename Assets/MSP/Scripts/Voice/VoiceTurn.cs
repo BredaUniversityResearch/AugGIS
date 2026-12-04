@@ -1,6 +1,6 @@
 /// <summary>
 /// One spoken sentence on the voice panel and what came back for it: the answer, or the error
-/// that stopped it. The panel keeps one per sentence until New conversation.
+/// that stopped it. The panel keeps one per sentence until the chat is cleared.
 /// </summary>
 public class VoiceTurn
 {
@@ -35,18 +35,21 @@ public class VoiceTurn
 		return turn;
 	}
 
-	/// <summary>A group chat turn another headset said: shown, never applied again here.</summary>
-	public static VoiceTurn FromOthers(VoiceLoggedTurn a_logged)
+	/// <summary>A group chat turn broadcast by the session host.</summary>
+	public static VoiceTurn FromLogged(VoiceLoggedTurn a_logged, bool a_isOwn)
 	{
-		string applied = VoiceLayerCommands.NOTHING_APPLIED;
-		if (a_logged.response.operations.Count > 0)
+		string applied = a_logged.applied;
+		if (string.IsNullOrEmpty(applied))
 		{
-			string changes = string.Join("; ", a_logged.response.operations);
-			applied = $"{changes} (by {a_logged.speaker})";
+			applied = VoiceLayerCommands.NOTHING_APPLIED;
+		}
+		if (!a_isOwn && a_logged.response.operations.Count > 0)
+		{
+			applied = $"{applied} (by {a_logged.speaker})";
 		}
 		VoiceTurn turn = Answered(a_logged.response, applied);
 		turn.speaker = a_logged.speaker;
-		turn.isOwn = false;
+		turn.isOwn = a_isOwn;
 		return turn;
 	}
 

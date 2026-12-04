@@ -285,6 +285,22 @@ public class SessionManager : MonoBehaviour
 
 	public IPAddress GetLocalIPAdress()
 	{
+		try
+		{
+			using (Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, 0))
+			{
+				socket.Connect("8.8.8.8", 65530);
+				if (socket.LocalEndPoint is IPEndPoint endPoint)
+				{
+					return endPoint.Address;
+				}
+			}
+		}
+		catch (SocketException)
+		{
+			// Offline or no default route; fall back to adapter list below.
+		}
+
 		IPHostEntry host = Dns.GetHostEntry(Dns.GetHostName());
 		foreach (IPAddress ip in host.AddressList)
 		{

@@ -151,7 +151,7 @@ public class WorldManager : NetworkBehaviour
 			//RegionCoords regionCoords = new(3474027, 3470232, 4063746, 3488599);
 			//Medium sample
 			//RegionCoords regionCoords = new(3957954, 3320200, 4108655, 3459703);
-			//German EEZ
+			//Belgian and southern Dutch coast
 			//RegionCoords regionCoords = new(3797132, 3137432, 3965925, 3291676);
 			//Large sample
 			//RegionCoords regionCoords = new(3773329, 3131921, 4212268, 3474027);
@@ -282,6 +282,67 @@ public class WorldManager : NetworkBehaviour
 
 			LayerCatalogue.Instance.AddLayer(a_layer, a_kind, a_layer.LayerId);
 		});
+	}
+
+	public JArray GetSceneLayerTypes(int a_layerId)
+	{
+		JArray types = new JArray();
+		bool isDrawing = a_layerId == DrawingLayerPayloadProvider.DRAWING_LAYER_ID
+			|| a_layerId == DrawingLayerPayloadProvider.DRAWING_AREAS_LAYER_ID;
+		if (isDrawing)
+		{
+			if (m_penColorPalette != null)
+			{
+				foreach (PenColorPalette.Entry entry in m_penColorPalette.Entries)
+				{
+					JObject typeEntry = new JObject();
+					typeEntry["name"] = entry.Name;
+					types.Add(typeEntry);
+				}
+			}
+			JObject other = new JObject();
+			other["name"] = "Other";
+			types.Add(other);
+			return types;
+		}
+
+		if (a_layerId == PlaceableLayerPayloadProvider.PLACEABLE_LAYER_ID)
+		{
+			HashSet<string> seen = new HashSet<string>();
+			GameObjectSet[] sets = { m_mapPawnSet, m_mapToolSet };
+			foreach (GameObjectSet set in sets)
+			{
+				if (set == null)
+				{
+					continue;
+				}
+				foreach (GameObject placeableObject in set)
+				{
+					if (placeableObject == null)
+					{
+						continue;
+					}
+					MapPlaceableTool tool = placeableObject.GetComponent<MapPlaceableTool>();
+					if (tool == null || !tool.IsPlaced)
+					{
+						continue;
+					}
+					string entryName = placeableObject.name;
+					if (placeableObject.TryGetComponent(out IPlaceableVisual visual) && visual.VisualsPrefab != null)
+					{
+						entryName = visual.VisualsPrefab.name;
+					}
+					if (seen.Add(entryName))
+					{
+						JObject typeEntry = new JObject();
+						typeEntry["name"] = entryName;
+						types.Add(typeEntry);
+					}
+				}
+			}
+		}
+
+		return types;
 	}
 
 	/// <summary>

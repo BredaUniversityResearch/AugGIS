@@ -175,30 +175,17 @@ public class VoiceLoggedTurn
 {
 	public int turn;
 	public string speaker;
+	public ulong sender_client_id;
 	public string at;
+	public string applied;
 	public VoiceResponse response;
-	// Set by VoiceGroupChannel.Put, so the headset that said it knows the host kept it.
-	public string put_id;
 }
 
-/// <summary>The whole group chat as the host sends it: its last clear, the state the helper needs, the turns.</summary>
+/// <summary>The whole group chat as the host sends it: its last clear and its turns.</summary>
 [Serializable]
 public class VoiceGroupSnapshot : VoiceCleared
 {
-	// The helper's conversation state as JSON, sent with the next group sentence; "{}" for a new chat.
-	public string state = "{}";
 	public List<VoiceLoggedTurn> turns = new List<VoiceLoggedTurn>();
-}
-
-/// <summary>A headset's new group chat state and the turn that made it, sent to the host.</summary>
-[Serializable]
-public class VoicePut
-{
-	public string put_id;
-	// The turn the state was at when the sentence was sent; the host refuses the put if it has moved on.
-	public int base_turn;
-	public string state;
-	public VoiceLoggedTurn turn;
 }
 
 /// <summary>What <c>GET /health</c> on the interface returns: one word per service, and whether all are up.</summary>

@@ -97,7 +97,7 @@ namespace MSP.Scripts.GisData
 
 					a_objects.Add(new JObject
 					{
-						["points"] = new JArray(WorldToConfigPoint(tool.transform.position)),
+						["points"] = new JArray { WorldToConfigPoint(tool.transform.position) },
 						["gaps"] = JValue.CreateNull(),
 						["types"] = new JArray(typeIndex),
 						["metadata"] = new JObject

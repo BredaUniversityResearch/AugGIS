@@ -86,6 +86,24 @@ namespace MSP.Scripts.GisData
 			}
 		}
 
+		public JArray ListLayerNames()
+		{
+			JArray entries = new JArray();
+			using (SQLiteConnection connection = new SQLiteConnection(m_databasePath, SQLiteOpenFlags.ReadOnly))
+			{
+				connection.BusyTimeout = TimeSpan.FromSeconds(5);
+				foreach (LayerRow row in connection.Table<LayerRow>())
+				{
+					JObject entry = new JObject();
+					entry["id"] = row.Id;
+					entry["name"] = row.Name;
+					entry["short"] = row.Short;
+					entries.Add(entry);
+				}
+			}
+			return entries;
+		}
+
 		//The new colours come from a_fieldsByType when it is given, otherwise from a_colour
 		private TypeColourChange WriteTypeColours(int a_layerId, int[] a_typeIndices, string a_colour, JObject a_fieldsByType)
 		{

@@ -6,8 +6,9 @@ namespace MSP.Scripts.GisData
 	/// <summary>
 	/// Registers the SQLitePCL provider exactly once at process start-up, before any
 	/// SQLiteConnection is opened anywhere in the game. Binds to the system sqlite3
-	/// library (SQLite3Provider_sqlite3) rather than the bundled native provider
-	/// (SQLite3Provider_e_sqlite3), which has been found to crash. This replaces the
+	/// library (SQLite3Provider_sqlite3) first, because the bundled native provider
+	/// (SQLite3Provider_e_sqlite3) crashes; it is only the fallback where no system
+	/// library exists. This replaces the
 	/// provider-registration responsibility previously prototyped in
 	/// LogSqliteCompilationOptions.
 	/// </summary>
@@ -60,6 +61,8 @@ namespace MSP.Scripts.GisData
 				{
 					Debug.LogError($"Failed to initialize shipped sqlite3 provider: {ex2.Message}");
 					Debug.LogError("SQLite initialization failed completely.");
+					//Not marked as initialised, so the next caller tries again and logs why
+					return;
 				}
 			}
 			s_initialised = true;

@@ -277,6 +277,7 @@ public static class VoiceLayerCommands
 			return types;
 		}
 
+		string drawnField = DrawnColourField(a_layer);
 		foreach (JObject type in a_layer.types)
 		{
 			string typeName = type.Value<string>("name");
@@ -286,12 +287,26 @@ public static class VoiceLayerCommands
 			}
 			JObject entry = new JObject();
 			entry["name"] = typeName;
-			entry["colour"] = LayerTypeColour.Current(type);
+			entry["colour"] = LayerTypeColour.Current(type, drawnField);
 			// Every colour field as it is, so an undo can put a type with different fill and line colours back exactly
 			entry["fields"] = LayerTypeColour.Fields(type);
 			types.Add(entry);
 		}
 		return types;
+	}
+
+	// The same tags VectorLayer uses to pick its display method.
+	private static string DrawnColourField(ALayer a_layer)
+	{
+		if (a_layer.HasTag("Polygon"))
+		{
+			return "polygonColor";
+		}
+		if (a_layer.HasTag("Line"))
+		{
+			return "lineColor";
+		}
+		return "pointColor";
 	}
 
 	// The interface only returns names it was sent, but a name is matched without case so a model
@@ -328,12 +343,17 @@ public static class VoiceLayerCommands
 			return "no session, the map was not reset";
 		}
 
+		ImportedConfigRoot config = ImportedConfigRoot.Instance;
+		if (config == null)
+		{
+			return "no layers loaded yet, the map was not reset";
+		}
+
 		if (SessionManager.Instance != null && SessionManager.Instance.WorldManager != null)
 		{
 			SessionManager.Instance.WorldManager.ResetTypeColours();
 		}
 
-		ImportedConfigRoot config = ImportedConfigRoot.Instance;
 		List<ALayer> shown = new List<ALayer>();
 		List<ALayer> hidden = new List<ALayer>();
 		foreach (ALayer layer in a_layers)
@@ -381,7 +401,7 @@ public static class VoiceLayerCommands
 
 	private static void Set(ALayer a_layer, LayerVisualizationMode a_mode)
 	{
-		LayerManager.Instance.SetLayerVisualizationServerRPC(a_layer.LayerId, a_mode);
+		LayerManager.Instance.SetLayerVisualization(a_layer.LayerId, a_mode);
 	}
 
 	/// <summary>

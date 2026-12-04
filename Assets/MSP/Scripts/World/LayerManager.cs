@@ -456,8 +456,25 @@ namespace POV_Unity
 			);
 		}
 
+		public void SetLayerVisualization(int a_layerId, LayerVisualizationMode a_newMode)
+		{
+			if (IsServer)
+			{
+				ApplyLayerVisualization(a_layerId, a_newMode);
+			}
+			else
+			{
+				SetLayerVisualizationServerRPC(a_layerId, a_newMode);
+			}
+		}
+
 		[ServerRpc(RequireOwnership = false)]
 		public void SetLayerVisualizationServerRPC(int a_layerId, LayerVisualizationMode a_newMode)
+		{
+			ApplyLayerVisualization(a_layerId, a_newMode);
+		}
+
+		private void ApplyLayerVisualization(int a_layerId, LayerVisualizationMode a_newMode)
 		{
 			LayerInstanceData current = m_layerNetworkData[IndexOfLayerData(a_layerId)];
 

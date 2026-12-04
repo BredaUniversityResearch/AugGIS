@@ -322,9 +322,16 @@ namespace POV_Unity
 					}
 
 					Debug.Log($"Config runtime layer add: Loading layer ({layer.@short})");
-					layer.Initialise(transform, OnRuntimeLayerLoaded, m_nextLayerToLoad++);
-					m_onLayerImported?.Invoke(layer);
-					return;
+					try
+					{
+						layer.Initialise(transform, OnRuntimeLayerLoaded, m_nextLayerToLoad++);
+						m_onLayerImported?.Invoke(layer);
+						return;
+					}
+					catch (Exception exception)
+					{
+						Debug.LogException(exception);
+					}
 				}
 
 				//Dropped, report and move on to the next one. The callback may queue
@@ -345,21 +352,28 @@ namespace POV_Unity
 		{
 			RuntimeLayerAdd current = m_currentRuntimeLayerAdd;
 			ALayer layer = current.m_layer;
-
-			foreach (ADisplayMethod displayMethod in m_displayMethodConfig.display_methods)
+			bool succeeded = false;
+			try
 			{
-				if (displayMethod.TryDisplayLayer(layer) != null)
+				foreach (ADisplayMethod displayMethod in m_displayMethodConfig.display_methods)
 				{
-					m_onDMAddedToLayer?.Invoke(layer, displayMethod, layer.LastDMIndex);
+					if (displayMethod.TryDisplayLayer(layer) != null)
+					{
+						m_onDMAddedToLayer?.Invoke(layer, displayMethod, layer.LastDMIndex);
+					}
 				}
+
+				m_onLayerAdded?.Invoke(layer);
+				Debug.Log($"Config runtime layer add completed: {layer.@short}");
+				succeeded = true;
+			}
+			catch (Exception exception)
+			{
+				Debug.LogException(exception);
 			}
 
-			m_onLayerAdded?.Invoke(layer);
-			Debug.Log($"Config runtime layer add completed: {layer.@short}");
-
 			m_currentRuntimeLayerAdd = null;
-			current.m_onComplete?.Invoke(true);
-			//The callback may have queued another add, which then started itself
+			current.m_onComplete?.Invoke(succeeded);
 			if (m_currentRuntimeLayerAdd == null)
 			{
 				StartNextRuntimeLayerAdd();

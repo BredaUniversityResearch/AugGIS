@@ -9,8 +9,8 @@ namespace MSP.Scripts.GisData
 	/// Owns the lifecycle of the local GIS SQLite database: resolving its file path,
 	/// opening/closing the connection, and creating the Phase A schema (dataset_info,
 	/// layers, raster_layers, vector_objects). This service does not read or write any
-	/// actual GIS data itself - that is the responsibility of data source
-	/// implementations built on top of it, and is not wired up yet.
+	/// actual GIS data itself - that is the responsibility of the writers and data
+	/// sources built on top of it (SqliteGisDatasetWriter, SqliteLayerPayloadProvider).
 	///
 	/// Requires SqliteRuntimeBootstrap to have registered the SQLitePCL provider
 	/// before Open() is called (handled automatically via

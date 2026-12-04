@@ -28,6 +28,20 @@ namespace MSP.Scripts.GisData
 		}
 
 		/// <summary>
+		/// The colour the type shows on a layer drawn from a_drawnField (lineColor for a line layer), falling back to
+		/// its first colour field. A line type can also carry a polygonColor that is never drawn.
+		/// </summary>
+		public static string Current(JObject a_type, string a_drawnField)
+		{
+			string drawn = TextField(a_type, a_drawnField);
+			if (drawn != null)
+			{
+				return drawn;
+			}
+			return Current(a_type);
+		}
+
+		/// <summary>
 		/// Sets every colour field the type has to a_colour. A "#RRGGBB" colour keeps each field's own
 		/// transparency, so a see-through area stays see-through; a "#RRGGBBAA" colour is written as it is.
 		/// A type with no colour field gets the three the display methods read.

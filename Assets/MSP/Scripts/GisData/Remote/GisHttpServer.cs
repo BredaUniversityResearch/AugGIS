@@ -77,6 +77,7 @@ namespace MSP.Scripts.GisData
 				settings.IO.MaxRequestBodySize = m_maxUploadBytes;
 				m_server = new WebserverLite(settings, HandleNotFound);
 				m_server.Routes.PreAuthentication.Static.Add(HttpMethod.POST, "/layers", HandleUpload);
+				m_server.Routes.PreAuthentication.Static.Add(HttpMethod.GET, "/layers", HandleLayerList);
 				m_server.Routes.PreAuthentication.Static.Add(HttpMethod.GET, "/dataset", HandleDatasetInfo);
 				m_server.Routes.PreAuthentication.Parameter.Add(HttpMethod.GET, "/layers/{id}", HandleManifest);
 				m_server.Routes.PreAuthentication.Parameter.Add(HttpMethod.GET, "/layers/{id}/assets/{key}", HandleAsset);
@@ -112,6 +113,21 @@ namespace MSP.Scripts.GisData
 		public void Dispose()
 		{
 			Stop();
+		}
+
+		private async Task HandleLayerList(HttpContextBase a_context)
+		{
+			try
+			{
+				JArray layers = m_layerStore.ListLayerNames();
+				a_context.Response.StatusCode = 200;
+				a_context.Response.ContentType = "application/json";
+				await a_context.Response.Send(layers.ToString(Formatting.None));
+			}
+			catch (Exception exception)
+			{
+				await SendError(a_context, exception);
+			}
 		}
 
 		private async Task HandleDatasetInfo(HttpContextBase a_context)

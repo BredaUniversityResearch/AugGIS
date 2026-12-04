@@ -27,8 +27,9 @@ namespace MSP.Scripts.GisData
 
 	/// <summary>
 	/// Receives a layer upload (POST /layers). Vector uploads are converted and stored in
-	/// the database (GpkgVectorLayerWriter), where GET /layers/{id} serves them;
-	/// announcing the new layer to the session is not wired up yet (S3c step 2). Raster
+	/// the database (GpkgVectorLayerWriter), where GET /layers/{id} serves them; the
+	/// new layer's id goes into GisHttpServer.StoredUploads, which WorldManager.Update
+	/// drains to announce it to the session. Raster
 	/// uploads are only checked and then DISCARDED (S3d).
 	///
 	/// Request shape: the body is the raw payload, the metadata is in the query string.

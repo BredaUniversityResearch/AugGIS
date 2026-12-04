@@ -72,8 +72,14 @@ namespace MSP.Scripts.GisData
 
 			ManualResetEventSlim done = new ManualResetEventSlim(false);
 			Exception error = null;
+			bool gaveUp = false;
 			m_waiting.Enqueue(() =>
 			{
+				// The server thread already answered with a timeout, so the call's result would go nowhere
+				if (Volatile.Read(ref gaveUp))
+				{
+					return;
+				}
 				try
 				{
 					a_call();
@@ -91,8 +97,10 @@ namespace MSP.Scripts.GisData
 			bool finished = done.Wait(WAIT_MILLISECONDS);
 			if (!finished)
 			{
+				Volatile.Write(ref gaveUp, true);
 				throw new TimeoutException("The main thread did not answer within " + WAIT_MILLISECONDS + " ms");
 			}
+			done.Dispose();
 			if (error != null)
 			{
 				throw new InvalidOperationException("A layer provider failed on the main thread", error);
