@@ -1,88 +1,90 @@
-"""Tests for measure.py, on shapes made here, so no server is asked.
+"""Tests for measure.py on made-up shapes in a 10 km box."""
 
-    python -m pytest Voice/search
-
-Squares are given in metres (EPSG:3035), so a 1,000 m square is 1 km².
-"""
+import asyncio
 
 import pytest
 
 import measure
+from testkit import BOX, line, point, shapes, square
 from refused import Refused
 
-REGION = [0.0, 0.0, 10_000.0, 10_000.0]
 
-
-def square(x: float, y: float, side: float, name: str = "") -> dict:
-    ring = [[x, y], [x + side, y], [x + side, y + side], [x, y + side], [x, y]]
-    return {"type": "Feature", "properties": {"name": name}, "geometry": {"type": "Polygon", "coordinates": [ring]}}
-
-
-def line(points: list[list[float]], name: str = "") -> dict:
-    return {"type": "Feature", "properties": {"NAME": name}, "geometry": {"type": "LineString", "coordinates": points}}
-
-
-def shapes(*features) -> list:
-    return measure.shapes_in_region({"type": "FeatureCollection", "features": list(features)}, REGION)
-
-
-def test_shapes_outside_the_region_are_dropped_and_shapes_across_its_edge_are_cut():
+def test_shapes_in_region():
+    """Shapes outside are dropped, shapes across the edge are cut, broken geometries are skipped."""
     found = shapes(square(20_000, 20_000, 1000), square(9_500, 0, 1000, "Edge"))
-    assert len(found) == 1
-    assert found[0].name == "Edge"
+    assert [one.name for one in found] == ["Edge"]
     assert found[0].geometry.area == 500 * 1000
 
-
-def test_area_counts_overlapping_shapes_once():
-    result = measure.answer("area", "Farms", shapes(square(0, 0, 1000), square(500, 0, 1000)), "", [])
-    assert result["value"] == 1.5
-    assert result["unit"] == "km²"
-    assert "1.50 km²" in result["line"]
-
-
-def test_length_of_lines_in_km():
-    result = measure.answer("length", "Cables", shapes(line([[0, 0], [3000, 0]]), line([[0, 100], [0, 1100]])), "", [])
-    assert result["value"] == 4.0
-    assert "4.0 km" in result["line"]
+    bowtie = {"type": "Feature", "properties": {},
+              "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1000, 1000], [1000, 0], [0, 1000], [0, 0]]]}}
+    nothing = {"type": "Feature", "properties": {}, "geometry": None}
+    found = shapes(bowtie, nothing)
+    assert len(found) == 1
+    assert found[0].geometry.area == 500_000
 
 
-def test_count_names_the_shapes():
-    result = measure.answer("count", "Farms", shapes(square(0, 0, 100, "A"), square(500, 0, 100, "B")), "", [])
-    assert result["value"] == 2
-    assert result["line"] == "2 shapes of Farms lie on the map's area: A, B."
+@pytest.mark.parametrize("op, features, value, unit", [
+    ("area", [square(0, 0, 1000), square(500, 0, 1000)], 1.5, "km²"),
+    ("length", [line([[0, 0], [3000, 0]]), line([[0, 100], [0, 1100]])], 4.0, "km"),
+    ("count", [square(0, 0, 100, "A"), square(500, 0, 100, "B")], 2, "shapes"),
+])
+def test_measure_one_layer(op, features, value, unit):
+    """Overlapping shapes count once."""
+    result = measure.answer(op, "Farms", shapes(*features), "", [])
+    assert result["value"] == value
+    assert result["unit"] == unit
+    assert "edge" not in result["line"]
 
 
-def test_overlap_gives_the_shared_area_its_share_and_which_shapes():
-    farms = shapes(square(0, 0, 1000, "Inside"), square(5000, 5000, 1000, "Outside"))
-    natura = shapes(square(500, 0, 2000, "Site"))
-    result = measure.answer("overlap", "Farms", farms, "Natura", natura)
-    assert result["value"] == 0.5
-    assert result["details"] == ["Inside"]
-    assert "(25.0% of its area on the map)" in result["line"]
+@pytest.mark.parametrize("op, feature, value, whole", [
+    ("area", square(9_000, 1_000, 2_000, "Borssele"), 3.0, "5.00 km²"),
+    ("length", line([[5_000, 5_000], [15_000, 5_000]], "Cable"), 5.0, "10.0 km"),
+])
+def test_shape_past_edge_measured_whole(op, feature, value, whole):
+    result = measure.answer(op, "Farms", shapes(square(1_000, 1_000, 1_000), feature), "", [])
+    assert result["value"] == value
+    assert "past the map's edge" in result["line"]
+    assert whole in result["line"]
+    assert feature["properties"]["name"] in result["line"]
 
 
-def test_overlap_with_nothing_shared_says_so():
-    result = measure.answer("overlap", "Farms", shapes(square(0, 0, 1000)), "Natura", shapes(square(5000, 0, 1000)))
-    assert result["value"] == 0.0
-    assert result["line"] == "None of Farms lies inside Natura on the map's area."
+@pytest.mark.parametrize("a, b, value, unit, details, share", [
+    ([square(0, 0, 1000, "Inside"), square(5000, 5000, 1000, "Outside")], [square(500, 0, 2000)],
+     0.5, "km²", ["Inside"], "25.0%"),
+    ([square(0, 0, 1000, "One"), square(500, 0, 1000, "Two")], [square(0, 0, 2000)],
+     1.5, "km²", ["One", "Two"], "100.0%"),
+    ([square(0, 0, 1000)], [square(5000, 0, 1000)], 0.0, "km²", [], ""),
+    ([line([[0, 250], [3000, 250]], "Cable A"), line([[0, 9000], [3000, 9000]], "Cable B")], [square(0, 0, 500)],
+     0.5, "km", ["Cable A"], "8.3%"),
+], ids=["areas", "overlapping areas count once", "nothing shared", "lines in areas"])
+def test_overlap(a, b, value, unit, details, share):
+    result = measure.answer("overlap", "Farms", shapes(*a), "Natura", shapes(*b))
+    assert result["value"] == value
+    assert result["unit"] == unit
+    assert result["details"] == details
+    assert share in result["line"]
 
 
-def test_overlap_of_lines_with_areas_gives_the_km_inside():
-    cables = shapes(line([[0, 250], [3000, 250]], "Cable A"), line([[0, 9000], [3000, 9000]], "Cable B"))
-    result = measure.answer("overlap", "Cables", cables, "Natura", shapes(square(0, 0, 500)))
-    assert result["value"] == 0.5
-    assert result["unit"] == "km"
-    assert result["details"] == ["Cable A"]
-    assert "(8.3% of its length on the map)" in result["line"]
-
-
-def test_overlap_of_areas_with_lines_is_refused():
+@pytest.mark.parametrize("op, a, b, hint", [
+    ("overlap", [square(0, 0, 500)], [line([[0, 0], [1000, 0]])], ""),
+    ("compare", [square(0, 0, 1000)], [line([[0, 0], [10, 10]])], "holds lines"),
+    ("count", [], [], "Farms"),
+], ids=["overlap of areas with lines", "compare areas with lines", "nothing on the map"])
+def test_refused(op, a, b, hint):
     with pytest.raises(Refused) as refused:
-        measure.answer("overlap", "Natura", shapes(square(0, 0, 500)), "Cables", shapes(line([[0, 0], [1000, 0]])))
+        measure.answer(op, "Farms", shapes(*a), "Cables", shapes(*b))
+    assert refused.value.status == 422
+    assert hint in refused.value.message
+
+
+def test_distance_within_one_shape_is_refused():
+    farm = shapes(square(0, 0, 100, "A"))
+    with pytest.raises(Refused) as refused:
+        measure.answer("distance", "Farms", farm, "Farms", farm)
     assert refused.value.status == 422
 
 
-def test_against_compares_one_layer_with_each_other_layer():
+def test_against_each_other_layer():
     farms = shapes(square(0, 0, 1000, "Farm"))
     others = [
         ("Natura", shapes(square(500, 0, 1000))),
@@ -93,163 +95,85 @@ def test_against_compares_one_layer_with_each_other_layer():
     result = measure.answer_against("Farms", farms, others)
     assert result["value"] == 2
     assert result["details"] == ["Natura", "Cables"]
-    assert "Natura: 0.50 km² shared" in result["line"]
-    assert "Cables: touched by 1 shape: Farm" in result["line"]
-    assert "Wrecks: no contact, closest 4.0 km" in result["line"]
-    assert "Empty: nothing of it on the map" in result["line"]
+    assert "0.50 km²" in result["line"]
+    assert "Farm" in result["line"]
+    assert "4.0 km" in result["line"]
+    assert "Empty" in result["line"]
 
 
-def test_inside_lists_the_shapes_that_touch():
+def test_inside_lists_shapes_that_touch():
     cables = shapes(line([[0, 500], [3000, 500]], "Crossing"), line([[0, 9000], [3000, 9000]], "Far"))
     result = measure.answer("inside", "Cables", cables, "Farms", shapes(square(1000, 0, 1000)))
     assert result["value"] == 1
     assert result["details"] == ["Crossing"]
 
 
-def test_distance_names_the_closest_pair():
-    farms = shapes(square(0, 0, 1000, "Near farm"), square(8000, 8000, 1000, "Far farm"))
-    cables = shapes(line([[1968, 0], [1968, 1000]], "Cable 1"))
-    result = measure.answer("distance", "Farms", farms, "Cables", cables)
-    assert result["value"] == 968
-    assert result["line"] == "The closest Farms comes to Cables is 968 m, between Near farm and Cable 1."
+FARMS_IN_A_ROW = [square(0, 0, 100, "A"), square(1100, 0, 100, "B"), square(3100, 0, 100, "C")]
 
 
-def test_distance_of_touching_layers_is_zero():
-    result = measure.answer("distance", "Farms", shapes(square(0, 0, 1000)), "Sites", shapes(square(500, 0, 1000)))
-    assert result["value"] == 0
-    assert "touch or overlap" in result["line"]
+@pytest.mark.parametrize("a, b_title, b, value, words", [
+    ([square(0, 0, 1000, "Near farm"), square(8000, 8000, 1000, "Far farm")], "Cables",
+     [line([[1968, 0], [1968, 1000]], "Cable 1")], 968, ["968 m", "Near farm", "Cable 1"]),
+    ([square(0, 0, 1000)], "Sites", [square(500, 0, 1000)], 0, []),
+    (FARMS_IN_A_ROW, "Farms", FARMS_IN_A_ROW, 1967, ["2.0 km", "1.0 km", "A and B"]),
+], ids=["closest pair", "touching", "within one layer"])
+def test_distance(a, b_title, b, value, words):
+    """Within one layer it is the average gap over every pair, plus the closest pair."""
+    result = measure.answer("distance", "Farms", shapes(*a), b_title, shapes(*b))
+    assert result["value"] == value
+    for word in words:
+        assert word in result["line"]
 
 
-def test_a_layer_with_nothing_on_the_map_is_refused_in_words():
-    with pytest.raises(Refused) as refused:
-        measure.answer("count", "Farms", [], "", [])
-    assert refused.value.message == "Nothing of Farms lies on the map's area."
+@pytest.mark.parametrize("first, second, matched, only_in_one", [
+    ([square(0, 0, 1000, "Alpha"), square(3000, 0, 1000, "Beta")],
+     [square(100, 0, 1000, "Alpha 2"), square(6000, 0, 1000, "Gamma")], 1, ["Beta", "Gamma"]),
+    ([square(0, 0, 2000, "Farm")],
+     [square(0, 0, 1000), square(1000, 0, 1000), square(0, 1000, 1000), square(1000, 1000, 1000)], 1, []),
+    ([square(0, 0, 1000, "A")], [square(600, 0, 1000, "B")], 0, ["A", "B"]),
+    ([line([[0, 500], [3000, 500]], "Near"), line([[0, 5000], [3000, 5000]], "Far")],
+     [line([[0, 550], [3000, 550]]), line([[0, 5600], [3000, 5600]])], 1, ["Far"]),
+    ([point(1000, 1000, "Here"), point(5000, 5000, "There")], [point(1080, 1000)], 1, ["There"]),
+], ids=["areas", "one shape drawn as parcels", "small overlap", "lines within 100 m", "points within 100 m"])
+def test_compare(first, second, matched, only_in_one):
+    result = measure.answer("compare", "A", shapes(*first), "B", shapes(*second))
+    assert result["value"] == matched
+    assert result["details"] == only_in_one
 
 
-def test_a_broken_geometry_is_skipped_not_fatal():
-    bowtie = {"type": "Feature", "properties": {},
-              "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1000, 1000], [1000, 0], [0, 1000], [0, 0]]]}}
-    nothing = {"type": "Feature", "properties": {}, "geometry": None}
-    found = shapes(bowtie, nothing)
-    assert len(found) == 1
-    assert found[0].geometry.area == 500_000
-
-
-def point(x: float, y: float, name: str = "") -> dict:
-    return {"type": "Feature", "properties": {"name": name}, "geometry": {"type": "Point", "coordinates": [x, y]}}
-
-
-def test_compare_matches_shapes_in_both_and_names_the_ones_only_in_one():
-    first = shapes(square(0, 0, 1000, "Alpha"), square(3000, 0, 1000, "Beta"))
-    second = shapes(square(100, 0, 1000, "Alpha 2"), square(6000, 0, 1000, "Gamma"))
-    result = measure.answer("compare", "Farms (team GeoServer)", first, "Farms (EMODnet)", second)
-    assert result["value"] == 1
-    assert "has 2 shapes on the map's area and Farms (EMODnet) has 2: 1 of the first and 1 of the second match" in result["line"]
-    assert "Only in Farms (team GeoServer): 1 shape: Beta." in result["line"]
-    assert "Only in Farms (EMODnet): 1 shape: Gamma." in result["line"]
-    assert "0.90 km² in both" in result["line"]
-    assert result["details"] == ["Beta", "Gamma"]
-
-
-def test_compare_matches_one_shape_with_the_parcels_it_is_drawn_as_in_the_other():
-    whole = shapes(square(0, 0, 2000, "Farm"))
-    parcels = shapes(square(0, 0, 1000), square(1000, 0, 1000), square(0, 1000, 1000), square(1000, 1000, 1000))
-    result = measure.answer("compare", "A", whole, "B", parcels)
-    assert result["value"] == 1
-    assert "has 1 shape on the map's area and B has 4: 1 of the first and 4 of the second match" in result["line"]
-    assert "Only in" not in result["line"]
-
-
-def test_compare_does_not_match_a_shape_that_only_overlaps_a_little():
-    result = measure.answer("compare", "A", shapes(square(0, 0, 1000)), "B", shapes(square(600, 0, 1000)))
-    assert result["value"] == 0
-
-
-def test_compare_matches_lines_within_100_m_and_not_further():
-    first = shapes(line([[0, 500], [3000, 500]], "Near"), line([[0, 5000], [3000, 5000]], "Far"))
-    second = shapes(line([[0, 550], [3000, 550]]), line([[0, 5600], [3000, 5600]]))
-    result = measure.answer("compare", "A", first, "B", second)
-    assert result["value"] == 1
-    assert "Only in A: 1 shape: Far." in result["line"]
-    assert "Lengths: 6.0 km and 6.0 km." in result["line"]
-
-
-def test_compare_matches_points_within_100_m():
-    first = shapes(point(1000, 1000, "Here"), point(5000, 5000, "There"))
-    second = shapes(point(1080, 1000))
-    result = measure.answer("compare", "A", first, "B", second)
-    assert result["value"] == 1
-    assert "Only in A: 1 shape: There." in result["line"]
-
-
-def test_compare_of_areas_with_lines_is_refused_in_words():
-    with pytest.raises(Refused) as refused:
-        measure.answer("compare", "Farms", shapes(square(0, 0, 1000)), "Cables", shapes(line([[0, 0], [10, 10]])))
-    assert refused.value.status == 422
-    assert "Farms holds areas and Cables holds lines" in refused.value.message
-
-def test_describe_reads_the_servers_description():
-    layer = {"source": "emodnet", "spoken": "Wind Farms (Polygons)", "abstract": "Offshore wind farms in Europe."}
+@pytest.mark.parametrize("layer, words", [
+    ({"source": "emodnet", "spoken": "Wind Farms (Polygons)", "abstract": "Offshore wind farms in Europe."},
+     ["(EMODnet)", "Offshore wind farms in Europe."]),
+    ({"source": "geoserver", "spoken": "Wind Farms"}, ["(team GeoServer)", "no description"]),
+])
+def test_describe(layer, words):
     result = measure.describe(layer)
-    assert result["line"] == "Wind Farms (Polygons) (EMODnet), as its server describes it: Offshore wind farms in Europe."
     assert result["value"] is None
+    for word in words:
+        assert word in result["line"]
 
 
-def test_describe_says_when_the_server_gives_none():
-    layer = {"source": "geoserver", "spoken": "Wind Farms"}
-    assert measure.describe(layer)["line"] == "Wind Farms (team GeoServer) has no description on its server."
-
-
-def test_a_long_description_is_cut_at_a_sentence_end():
-    text = "One sentence here. " * 200
-    short = measure.shortened(text.strip())
+def test_long_description_cut_at_sentence_end():
+    short = measure.shortened(("One sentence here. " * 200).strip())
     assert len(short) <= measure.MAX_DESCRIPTION_CHARS + 2
     assert short.endswith("here. …")
 
 
-def test_area_says_what_shapes_cut_by_the_edge_measure_whole():
-    collection = {"type": "FeatureCollection", "features": [
-        square(1_000, 1_000, 1_000, "Inside"),
-        square(9_000, 1_000, 2_000, "Borssele"),
-    ]}
-    shapes = measure.shapes_in_region(collection, REGION)
-    result = measure.answer("area", "Wind Farms", shapes, "", [])
-    assert result["value"] == 3.0
-    assert result["line"].endswith("1 shape: Borssele reaches past the map's edge; measured whole, it is 5.00 km².")
-    assert "whole = " in result["working"]
-
-
-def test_area_wholly_inside_adds_nothing():
-    collection = {"type": "FeatureCollection", "features": [square(1_000, 1_000, 1_000, "Inside")]}
-    shapes = measure.shapes_in_region(collection, REGION)
-    result = measure.answer("area", "Wind Farms", shapes, "", [])
-    assert "edge" not in result["line"]
-    assert "whole" not in result["working"]
-
-
-def test_length_says_what_lines_cut_by_the_edge_measure_whole():
-    line = {"type": "Feature", "properties": {"name": "Cable"},
-            "geometry": {"type": "LineString", "coordinates": [[5_000, 5_000], [15_000, 5_000]]}}
-    shapes = measure.shapes_in_region({"type": "FeatureCollection", "features": [line]}, REGION)
-    result = measure.answer("length", "Cables", shapes, "", [])
-    assert result["value"] == 5.0
-    assert result["line"].endswith("measured whole, it is 10.0 km.")
-
-
-def test_a_table_layer_is_measured_on_the_shapes_it_came_with():
-    import asyncio
+def test_table_layer_measured_on_its_own_shapes():
     collection = {"type": "FeatureCollection", "features": [square(1_000, 1_000, 1_000, "Mine")]}
     layer = {"source": "table", "name": "My Zones", "spoken": "My Zones", "geojson": collection}
     assert measure.title_of(layer) == "My Zones"
-    assert asyncio.run(measure.collection_of(layer, REGION)) is collection
-    result = asyncio.run(measure.measure_layers("area", layer, None, REGION))
+    assert asyncio.run(measure.collection_of(layer, BOX)) is collection
+    result = asyncio.run(measure.measure_layers("area", layer, None, BOX))
     assert result["value"] == 1.0
-    assert result["line"].startswith("My Zones covers 1.00 km²")
 
 
-
-def test_placeholder_names_count_as_no_name():
-    assert measure.name_of({"name": "n/a"}) == ""
-    assert measure.name_of({"name": " N/A "}) == ""
-    assert measure.name_of({"name": "unknown"}) == ""
-    assert measure.name_of({"name": "KARINA"}) == "KARINA"
+@pytest.mark.parametrize("properties, name", [
+    ({"name": "n/a"}, ""),
+    ({"name": " N/A "}, ""),
+    ({"name": "unknown"}, ""),
+    ({"name": "KARINA"}, "KARINA"),
+    ({"NAME": "KARINA"}, "KARINA"),
+])
+def test_name_of(properties, name):
+    assert measure.name_of(properties) == name

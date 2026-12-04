@@ -1,18 +1,16 @@
 """Tests for how catalogue.py tells shape layers, layer groups and pictures apart.
 
-    python -m pytest Voice/search
-
-The XML is cut down from EMODnet Human Activities' real WMS capabilities, so these run
-without the containers or the internet.
+The XML is cut down from EMODnet Human Activities' real WMS capabilities.
 """
 
 import json
 import xml.etree.ElementTree as ElementTree
 
+import pytest
+
 import catalogue
 
 SHAPE_NAMES = ["emodnet:windfarmspoly", "emodnet:pipelines", "tno:sediment", "bgs:sediment"]
-BY_BARE_NAME = catalogue.names_without_workspace(SHAPE_NAMES)
 
 WIND_FARMS = """<Layer xmlns="http://www.opengis.net/wms" queryable="1">
   <Name>windfarmspoly</Name><Title>Wind Farms (Polygons)</Title>
@@ -30,41 +28,45 @@ NESTED_GROUP = """<Layer xmlns="http://www.opengis.net/wms">
 </Layer>"""
 
 
-def test_wfs_address_swaps_the_last_part():
-    assert catalogue.wfs_address("https://ows.emodnet-humanactivities.eu/wms") == "https://ows.emodnet-humanactivities.eu/wfs"
-    assert (catalogue.wfs_address("https://geo.vliz.be/geoserver/Emodnetbio/wms")
-            == "https://geo.vliz.be/geoserver/Emodnetbio/wfs")
+@pytest.mark.parametrize("wms, wfs", [
+    ("https://ows.emodnet-humanactivities.eu/wms", "https://ows.emodnet-humanactivities.eu/wfs"),
+    ("https://geo.vliz.be/geoserver/Emodnetbio/wms", "https://geo.vliz.be/geoserver/Emodnetbio/wfs"),
+])
+def test_wfs_address(wms, wfs):
+    assert catalogue.wfs_address(wms) == wfs
 
 
-def test_shape_twin_matches_a_name_without_its_workspace():
-    assert catalogue.shape_twin("windfarmspoly", SHAPE_NAMES, BY_BARE_NAME) == "emodnet:windfarmspoly"
+@pytest.mark.parametrize("name, twin", [
+    ("windfarmspoly", "emodnet:windfarmspoly"),
+    ("tno:sediment", "tno:sediment"),
+    ("sediment", None),
+    ("routedensity_01", None),
+])
+def test_shape_twin(name, twin):
+    """A bare name in two workspaces (sediment) is not guessed; a picture layer has no twin."""
+    by_bare_name = catalogue.names_without_workspace(SHAPE_NAMES)
+    assert catalogue.shape_twin(name, SHAPE_NAMES, by_bare_name) == twin
 
 
-def test_shape_twin_matches_the_same_name_exactly():
-    assert catalogue.shape_twin("tno:sediment", SHAPE_NAMES, BY_BARE_NAME) == "tno:sediment"
+@pytest.mark.parametrize("xml, name, is_group", [
+    (POWER_CABLES, "powercables", True),
+    (NESTED_GROUP, "bgs:submerged_landscapes", True),
+    (WIND_FARMS, "windfarmspoly", False),
+])
+def test_is_layer_group(xml, name, is_group):
+    assert catalogue.is_layer_group(ElementTree.fromstring(xml), name) == is_group
 
 
-def test_shape_twin_does_not_guess_between_two_workspaces():
-    assert catalogue.shape_twin("sediment", SHAPE_NAMES, BY_BARE_NAME) is None
+@pytest.mark.parametrize("xml, description", [
+    ("<Layer><Name>w</Name><Abstract>Offshore wind farms.\n\n  Updated   every year.</Abstract></Layer>",
+     "Offshore wind farms. Updated every year."),
+    ("<Layer><Name>w</Name></Layer>", ""),
+])
+def test_description_on_one_line(xml, description):
+    assert catalogue.description_of(ElementTree.fromstring(xml)) == description
 
 
-def test_shape_twin_is_none_for_a_picture_layer():
-    assert catalogue.shape_twin("routedensity_01", SHAPE_NAMES, BY_BARE_NAME) is None
-
-
-def test_a_group_has_the_default_style_named_after_it():
-    assert catalogue.is_layer_group(ElementTree.fromstring(POWER_CABLES), "powercables")
-
-
-def test_a_group_can_list_its_members_inside_it():
-    assert catalogue.is_layer_group(ElementTree.fromstring(NESTED_GROUP), "bgs:submerged_landscapes")
-
-
-def test_a_layer_with_its_own_style_is_not_a_group():
-    assert not catalogue.is_layer_group(ElementTree.fromstring(WIND_FARMS), "windfarmspoly")
-
-
-def test_a_saved_list_gets_the_current_server_addresses(tmp_path, monkeypatch):
+def test_saved_list_gets_current_server_addresses(tmp_path, monkeypatch):
     old_physics = "https://geoserver.emodnet-physics.eu/geoserver/emodnet/wms"
     saved_list = [{
         "source": "emodnet", "group": "Physics", "name": "EP_PLATFORMS", "kind": "shapes",
@@ -77,13 +79,3 @@ def test_a_saved_list_gets_the_current_server_addresses(tmp_path, monkeypatch):
     layer = catalogue.saved_layers("emodnet", "Physics")[0]
     assert layer["url"] == catalogue.EMODNET_SERVERS["Physics"]
     assert layer["wfs_url"] == "https://prod-geoserver.emodnet-physics.eu/geoserver/EMODnet/wfs"
-
-def test_a_description_is_kept_on_one_line():
-    element = ElementTree.fromstring("<Layer><Name>windfarmspoly</Name><Abstract>Offshore wind farms.\n\n"
-                                     + "  Updated   every year.</Abstract></Layer>")
-    assert catalogue.description_of(element) == "Offshore wind farms. Updated every year."
-
-
-def test_a_layer_without_a_description_gets_an_empty_one():
-    element = ElementTree.fromstring("<Layer><Name>windfarmspoly</Name></Layer>")
-    assert catalogue.description_of(element) == ""

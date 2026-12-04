@@ -1,79 +1,25 @@
-"""Tests for picture.py, the pieces of a picture layer, and for the picture zip layers.py writes.
+"""Tests for picture.py, the pieces of a picture layer, and for the zips Voice/layers.py writes.
 
-    python -m pytest Voice/search
-
-The pictures are made here with Pillow, so no server is asked. Downloading a picture is
-tested in test_emodnet.py and test_geoserver.py.
+The pictures are made here with Pillow. Downloading a picture is tested in test_download.py
+and test_geoserver.py.
 """
 
 import base64
 import importlib.util
-import io
 import json
 import zipfile
 from pathlib import Path
 
+import pytest
 from PIL import Image
 
 import picture
+from testkit import COAST, png
 
-REGION = [3797132.0, 3137432.0, 3965925.0, 3291676.0]
-REAL_CONFIG = (Path(__file__).parents[3] / "SessionWork" / "config" / "config-online.zip")
-
-
-def png(image: Image.Image) -> bytes:
-    data = io.BytesIO()
-    image.save(data, format="PNG")
-    return data.getvalue()
-
-
-def test_the_picture_keeps_the_regions_shape_with_a_long_edge_of_1024():
-    assert picture.picture_size(REGION) == (1024, 936)
-    assert picture.picture_size([0, 0, 100, 200]) == (512, 1024)
-
-
-def test_the_key_has_no_workspace_and_no_dots():
-    assert picture.raster_key({"source": "emodnet", "name": "emodnet:mean_multicolour"}) == "emodnet_mean_multicolour"
-    assert picture.raster_key({"source": "emodnet", "name": "routedensity_01"}) == "emodnet_routedensity_01"
-    assert picture.raster_key({"source": "emodnet", "name": "a.b-c"}) == "emodnet_a_b_c"
-    assert picture.raster_key({"source": "geoserver", "name": "northsee:NS_Bathymetry_Raster"}) == "geoserver_NS_Bathymetry_Raster"
-
-
-def test_a_fully_see_through_picture_is_empty():
-    assert picture.is_empty(png(Image.new("RGBA", (8, 8), (0, 0, 0, 0))))
-
-
-def test_one_visible_pixel_is_not_empty():
-    image = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
-    image.putpixel((3, 4), (200, 30, 30, 255))
-    assert not picture.is_empty(png(image))
-
-
-def test_a_picture_without_see_through_pixels_is_not_empty():
-    assert not picture.is_empty(png(Image.new("RGB", (8, 8), (255, 255, 255))))
-    palette = Image.new("P", (8, 8), 0)
-    assert not picture.is_empty(png(palette))
-
-
-def test_the_raster_entry_has_the_fields_the_config_tool_writes():
-    entry = picture.raster_entry("Mean depth in multi colour", "emodnet_mean_multicolour", REGION)
-    assert entry["name"] == "Mean depth in multi colour (EMODnet)"
-    assert entry["short"] == entry["name"]
-    assert entry["data"] == "Rastermaps/emodnet_mean_multicolour.png"
-    assert entry["tags"] == ["Raster"]
-    assert entry["coordinate0"] == [REGION[0], REGION[1]]
-    assert entry["coordinate1"] == [REGION[2], REGION[3]]
-
-
-def test_the_raster_entry_has_the_same_fields_as_a_real_config():
-    if not REAL_CONFIG.exists():
-        return
-    with zipfile.ZipFile(REAL_CONFIG) as archive:
-        config = json.loads(archive.read("config.json"))
-    real = config["datamodel"]["raster_layers"][0]
-    entry = picture.raster_entry("Sea depth", "emodnet_x", REGION)
-    assert set(entry) == set(real)
-    assert entry["scale"] == real["scale"]
+# The raster entry fields of a config.json written by the Config Tool.
+CONFIG_TOOL_FIELDS = {"name", "short", "data", "tags", "mapping", "types", "scale", "coordinate0", "coordinate1"}
+CONFIG_TOOL_SCALE = {"min_value": 0, "max_value": 0, "interpolation": 0, "groups": []}
+CABLES = {"name": "Cables", "short": "Cables", "tags": ["Line"], "types": [], "data": []}
 
 
 def load_layers_script():
@@ -85,100 +31,122 @@ def load_layers_script():
     return module
 
 
-def picture_answer() -> dict:
+def dot_picture() -> Image.Image:
     image = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
-    image.putpixel((1, 1), (10, 20, 30, 255))
+    image.putpixel((3, 4), (200, 30, 30, 255))
+    return image
+
+
+def picture_answer() -> dict:
     key = picture.raster_key({"source": "emodnet", "name": "emodnet:mean_multicolour"})
     return {
         "kind": "picture",
-        "region": REGION,
-        "layer": picture.raster_entry("Mean depth", key, REGION),
-        "png_base64": base64.b64encode(png(image)).decode("ascii"),
+        "region": COAST,
+        "layer": picture.raster_entry("Mean depth", key, COAST),
+        "png_base64": base64.b64encode(png(dot_picture())).decode("ascii"),
     }
 
 
-def test_a_picture_zip_holds_the_png_where_its_entry_says_and_auggis_finds_it_by_key(tmp_path):
+def shapes_answer(entry: dict, region: list[float] = COAST) -> dict:
+    return {"kind": "shapes", "region": region, "layer": entry}
+
+
+def read_zip(path: Path, stored_name: str | None = None) -> tuple[dict, bytes | None]:
+    with zipfile.ZipFile(path) as archive:
+        config = json.loads(archive.read("config.json"))
+        stored = None
+        if stored_name is not None:
+            stored = archive.read(stored_name)
+    return config["datamodel"], stored
+
+
+@pytest.mark.parametrize("region, size", [
+    (COAST, (1024, 936)),
+    ([0, 0, 100, 200], (512, 1024)),
+])
+def test_picture_size_keeps_region_shape(region, size):
+    assert picture.picture_size(region) == size
+
+
+@pytest.mark.parametrize("layer, key", [
+    ({"source": "emodnet", "name": "emodnet:mean_multicolour"}, "emodnet_mean_multicolour"),
+    ({"source": "emodnet", "name": "routedensity_01"}, "emodnet_routedensity_01"),
+    ({"source": "emodnet", "name": "a.b-c"}, "emodnet_a_b_c"),
+    ({"source": "geoserver", "name": "northsee:NS_Bathymetry_Raster"}, "geoserver_NS_Bathymetry_Raster"),
+])
+def test_raster_key(layer, key):
+    """No workspace and no dots: AugGIS keys a picture by its file name up to the first dot."""
+    assert picture.raster_key(layer) == key
+
+
+@pytest.mark.parametrize("image, empty", [
+    (Image.new("RGBA", (8, 8), (0, 0, 0, 0)), True),
+    (dot_picture(), False),
+    (Image.new("RGB", (8, 8), (255, 255, 255)), False),
+    (Image.new("P", (8, 8), 0), False),
+], ids=["see-through", "one visible pixel", "no alpha", "palette"])
+def test_is_empty(image, empty):
+    assert picture.is_empty(png(image)) == empty
+
+
+def test_raster_entry_has_config_tool_fields():
+    entry = picture.raster_entry("Mean depth in multi colour", "emodnet_mean_multicolour", COAST)
+    assert set(entry) == CONFIG_TOOL_FIELDS
+    assert entry["scale"] == CONFIG_TOOL_SCALE
+    assert entry["name"] == "Mean depth in multi colour (EMODnet)"
+    assert entry["short"] == entry["name"]
+    assert entry["data"] == "Rastermaps/emodnet_mean_multicolour.png"
+    assert entry["tags"] == ["Raster"]
+    assert entry["coordinate0"] == [COAST[0], COAST[1]]
+    assert entry["coordinate1"] == [COAST[2], COAST[3]]
+
+
+def test_write_zip(tmp_path):
     layers = load_layers_script()
     answer = picture_answer()
-    path = tmp_path / "picture.zip"
-    layers.write_zip(str(path), answer)
-
-    with zipfile.ZipFile(path) as archive:
-        names = archive.namelist()
-        config = json.loads(archive.read("config.json"))
-        stored = archive.read(answer["layer"]["data"])
-    assert answer["layer"]["data"] in names
-    assert config["datamodel"]["raster_layers"] == [answer["layer"]]
-    assert config["datamodel"]["vector_layers"] == []
+    layers.write_zip(str(tmp_path / "picture.zip"), answer)
+    datamodel, stored = read_zip(tmp_path / "picture.zip", answer["layer"]["data"])
+    assert datamodel["raster_layers"] == [answer["layer"]]
+    assert datamodel["vector_layers"] == []
     assert stored == base64.b64decode(answer["png_base64"])
 
-    # ZipUtil keys a picture by its file name up to the first dot, and RasterLayer looks it
-    # up the same way from "data", so both must give the same key.
-    file_name = answer["layer"]["data"].split("/")[-1]
-    assert file_name.split(".")[0] == picture.raster_key({"source": "emodnet", "name": "emodnet:mean_multicolour"})
-    assert file_name.count(".") == 1
+    group_answer = {"kind": "group", "region": COAST, "layer": CABLES}
+    layers.write_zip(str(tmp_path / "shapes.zip"), group_answer)
+    datamodel, _ = read_zip(tmp_path / "shapes.zip")
+    assert datamodel["vector_layers"] == [CABLES]
+    assert datamodel["raster_layers"] == []
 
 
-def test_a_shape_zip_has_no_raster_layers(tmp_path):
+def test_add_to_zip_keeps_what_is_there(tmp_path):
     layers = load_layers_script()
-    entry = {"name": "x", "short": "x", "tags": ["Line"], "types": [], "data": []}
-    path = tmp_path / "shapes.zip"
-    layers.write_zip(str(path), {"kind": "group", "region": REGION, "layer": entry})
-    with zipfile.ZipFile(path) as archive:
-        config = json.loads(archive.read("config.json"))
-    assert config["datamodel"]["vector_layers"] == [entry]
-    assert config["datamodel"]["raster_layers"] == []
-
-
-def test_add_to_zip_starts_a_zip_then_adds_shapes_and_a_picture_to_it(tmp_path):
-    layers = load_layers_script()
-    lines = {"name": "Cables", "short": "Cables", "tags": ["Line"], "types": [], "data": []}
-    path = tmp_path / "colours.zip"
-
-    assert layers.add_to_zip(str(path), {"kind": "shapes", "region": REGION, "layer": lines}) == 1
+    path = str(tmp_path / "colours.zip")
     answer = picture_answer()
-    assert layers.add_to_zip(str(path), answer) == 2
+    more_cables = dict(CABLES, name="More cables", short="More cables")
 
-    with zipfile.ZipFile(path) as archive:
-        config = json.loads(archive.read("config.json"))
-        stored = archive.read(answer["layer"]["data"])
-    assert config["datamodel"]["vector_layers"] == [lines]
-    assert config["datamodel"]["raster_layers"] == [answer["layer"]]
+    assert layers.add_to_zip(path, shapes_answer(CABLES)) == 1
+    assert layers.add_to_zip(path, answer) == 2
+    assert layers.add_to_zip(path, shapes_answer(more_cables)) == 3
+
+    datamodel, stored = read_zip(tmp_path / "colours.zip", answer["layer"]["data"])
+    assert datamodel["vector_layers"] == [CABLES, more_cables]
+    assert datamodel["raster_layers"] == [answer["layer"]]
     assert stored == base64.b64decode(answer["png_base64"])
 
 
-def test_add_to_zip_keeps_earlier_pictures(tmp_path):
+@pytest.mark.parametrize("second, word", [
+    (shapes_answer(dict(CABLES, name="Other"), [0.0, 0.0, 100.0, 100.0]), "region"),
+    (shapes_answer(CABLES), "already holds"),
+], ids=["other region", "same name"])
+def test_add_to_zip_refused(tmp_path, second, word):
     layers = load_layers_script()
-    path = tmp_path / "colours.zip"
-    first = picture_answer()
-    layers.add_to_zip(str(path), first)
-    lines = {"name": "Cables", "short": "Cables", "tags": ["Line"], "types": [], "data": []}
-    layers.add_to_zip(str(path), {"kind": "shapes", "region": REGION, "layer": lines})
-    with zipfile.ZipFile(path) as archive:
-        assert archive.read(first["layer"]["data"]) == base64.b64decode(first["png_base64"])
+    path = str(tmp_path / "colours.zip")
+    layers.add_to_zip(path, shapes_answer(CABLES))
+    with pytest.raises(layers.ZipRefused) as refused:
+        layers.add_to_zip(path, second)
+    assert word in str(refused.value)
 
 
-def test_add_to_zip_refuses_another_region_and_a_second_layer_of_the_same_name(tmp_path):
-    layers = load_layers_script()
-    path = tmp_path / "colours.zip"
-    lines = {"name": "Cables", "short": "Cables", "tags": ["Line"], "types": [], "data": []}
-    layers.add_to_zip(str(path), {"kind": "shapes", "region": REGION, "layer": lines})
-
-    other_region = [0.0, 0.0, 100.0, 100.0]
-    try:
-        layers.add_to_zip(str(path), {"kind": "shapes", "region": other_region, "layer": dict(lines, name="Other")})
-        assert False, "another region was accepted"
-    except layers.ZipRefused as error:
-        assert "region" in str(error)
-
-    try:
-        layers.add_to_zip(str(path), {"kind": "shapes", "region": REGION, "layer": lines})
-        assert False, "a second layer of the same name was accepted"
-    except layers.ZipRefused as error:
-        assert "already holds" in str(error)
-
-
-def test_out_writes_the_entry_and_the_png_beside_it(tmp_path):
+def test_out_writes_entry_and_png_beside_it(tmp_path):
     layers = load_layers_script()
     answer = picture_answer()
     out = tmp_path / "depth.json"

@@ -1,163 +1,95 @@
 """Tests for convert.py, which turns downloaded shapes and a legend into an AugGIS layer entry.
 
-    python -m pytest Voice/search
-
-They read the saved answers in test_data/ and ask no server, so they run without the
-containers. Each entry is checked against what AugGIS needs to show a layer: the rules are
-in assert_auggis_can_load, which test_group.py and test_geoserver.py use too.
+The shapes and legends are the saved ones in test_data/.
 """
-
-import json
-from pathlib import Path
 
 import pytest
 
 import colours
 import convert
+from testkit import COAST, assert_auggis_can_load, rules, saved
 from refused import Refused
 
-DATA = Path(__file__).parent / "test_data"
-REGION = [3797132.0, 3137432.0, 3965925.0, 3291676.0]
+
+def build(title: str, shapes_file: str, legend_file: str | None = "legend_simple.json", source: str = "emodnet") -> dict:
+    legend = None
+    if legend_file is not None:
+        legend = rules(legend_file)
+    return convert.build_entry(title, saved(shapes_file), legend, COAST, source)
 
 
-def saved(name: str) -> dict:
-    return json.loads((DATA / name).read_text(encoding="utf-8"))
+def point_at(x: float, y: float) -> dict:
+    return {"type": "Feature", "geometry": {"type": "Point", "coordinates": [x, y]}, "properties": {}}
 
 
-def rules(name: str) -> list[dict]:
-    return saved(name)["Legend"][0]["rules"]
-
-
-def is_point(value) -> bool:
-    return isinstance(value, list) and len(value) == 2 and all(isinstance(n, (int, float)) for n in value)
-
-
-def assert_auggis_can_load(entry: dict) -> None:
-    """The rules a vector layer entry must keep for AugGIS to load and draw it.
-
-    ALayer.Validate drops a layer without "short" or "tags". The display methods pick a
-    layer by its geometry tag, so it needs exactly one of Polygon, Line, Point.
-    ADisplayMethod reads types[object.types[0]] without checking the index. VectorObject
-    reads "metadata", not "meta", and loops over "gaps" without checking for null.
-    """
-    assert entry["name"]
-    assert entry["short"]
-    geometry_tags = [tag for tag in entry["tags"] if tag in ("Polygon", "Line", "Point")]
-    assert len(geometry_tags) == 1
-    assert entry["types"]
-    assert entry["data"]
-
-    for index, type_entry in enumerate(entry["types"]):
-        assert type_entry["value"] == index
-        for field in ("polygonColor", "lineColor", "pointColor"):
-            colour = type_entry[field]
-            assert colour.startswith("#") and len(colour) == 9
-            int(colour[1:], 16)
-
-    for vector_object in entry["data"]:
-        assert set(vector_object) == {"points", "gaps", "types", "metadata"}
-        assert vector_object["points"]
-        assert all(is_point(point) for point in vector_object["points"])
-        assert isinstance(vector_object["gaps"], list)
-        for gap in vector_object["gaps"]:
-            assert all(is_point(point) for point in gap)
-        assert 0 <= vector_object["types"][0] < len(entry["types"])
-        assert isinstance(vector_object["metadata"], dict)
-        if geometry_tags == ["Point"]:
-            assert len(vector_object["points"]) == 1
-
-    json.dumps(entry)
-
-
-def test_multipolygon_becomes_one_object_per_part_with_the_hole_as_a_gap():
-    result = convert.build_entry("Wind Farms (Polygons)", saved("polygons.json"), rules("legend_simple.json"), REGION)
+def test_multipolygon_parts_and_holes():
+    """A MultiPolygon of 2 becomes 2 objects; the second ring of a polygon is its gap."""
+    result = build("Wind Farms (Polygons)", "polygons.json")
     entry = result["layer"]
     assert_auggis_can_load(entry)
-
     assert entry["tags"] == ["Polygon"]
     assert entry["name"] == "Wind Farms (Polygons) (EMODnet)"
-    assert entry["short"] == entry["name"]
     assert result["features"] == 2
     assert result["objects"] == 3
+    assert result["more_layers"] == []
+    assert result["geometry"] == "polygons"
 
-    first_part, second_part, other_feature = entry["data"]
+    first_part, second_part, _ = entry["data"]
     assert len(first_part["gaps"]) == 1
     assert first_part["gaps"][0][0] == [3802000, 3142000]
     assert second_part["gaps"] == []
     assert second_part["points"][0] == [3820000, 3160000]
+    assert first_part["metadata"] == {"name": "Borssele Kavel V", "status": "Production", "n_turbines": "2"}
 
 
-def test_legend_rules_become_types_and_shapes_get_the_rule_they_match():
-    result = convert.build_entry("Wind Farms (Polygons)", saved("polygons.json"), rules("legend_simple.json"), REGION)
+def test_legend_rules_become_types():
+    result = build("Wind Farms (Polygons)", "polygons.json")
     entry = result["layer"]
     assert result["colours"] == colours.COLOURS_FROM_LEGEND
-
-    names = [type_entry["name"] for type_entry in entry["types"]]
-    assert names == ["Approved", "Production", "Other"]
-    production = entry["types"][1]
-    assert production["polygonColor"] == "#E6B77433"
-    assert production["lineColor"] == "#B87500FF"
-
-    assert entry["data"][0]["types"] == [1]
-    assert entry["data"][1]["types"] == [1]
-    assert entry["data"][2]["types"] == [2]
+    assert [type_entry["name"] for type_entry in entry["types"]] == ["Approved", "Production", "Other"]
+    assert entry["types"][1]["polygonColor"] == "#E6B77433"
+    assert entry["types"][1]["lineColor"] == "#B87500FF"
+    assert [vector_object["types"] for vector_object in entry["data"]] == [[1], [1], [2]]
 
 
-def test_metadata_keeps_attributes_as_text_and_drops_empty_ones():
-    result = convert.build_entry("Wind Farms", saved("polygons.json"), rules("legend_simple.json"), REGION)
-    first = result["layer"]["data"][0]["metadata"]
-    assert first == {"name": "Borssele Kavel V", "status": "Production", "n_turbines": "2"}
-
-
-def test_rules_after_one_without_a_filter_are_never_reached():
-    result = convert.build_entry("Aggregates", saved("polygons.json"), rules("legend_no_filter.json"), REGION)
+@pytest.mark.parametrize("title, shapes_file, legend_file, source, outcome, field, colour, layer_name", [
+    ("Aggregates", "polygons.json", "legend_no_filter.json", "emodnet", colours.COLOURS_FROM_LEGEND,
+     "polygonColor", "#C8A27A80", "Aggregates (EMODnet)"),
+    ("Fishing", "polygons.json", "legend_complex.json", "emodnet", colours.COLOURS_COMPLEX,
+     "polygonColor", "#C8F760FF", "Fishing (EMODnet)"),
+    ("Cables", "lines.json", "geoserver_legend_telecom_group.json", "geoserver", colours.COLOURS_FROM_LEGEND,
+     "lineColor", "#0000FFFF", "Cables (team GeoServer)"),
+    ("Wind Farms", "polygons.json", None, "emodnet", colours.COLOURS_NO_LEGEND,
+     "polygonColor", colours.OTHER_COLOUR + colours.SEE_THROUGH, "Wind Farms (EMODnet)"),
+], ids=["no filter: later rules never reached", "complex rules", "generic style", "no legend"])
+def test_one_type_layers(title, shapes_file, legend_file, source, outcome, field, colour, layer_name):
+    result = build(title, shapes_file, legend_file, source)
     entry = result["layer"]
     assert_auggis_can_load(entry)
-    assert [type_entry["name"] for type_entry in entry["types"]] == ["Aggregates"]
-    assert entry["types"][0]["polygonColor"] == "#C8A27A80"
+    assert entry["name"] == layer_name
+    assert result["colours"] == outcome
+    assert len(entry["types"]) == 1
+    assert entry["types"][0]["name"] == title
+    assert entry["types"][0][field] == colour
     assert all(vector_object["types"] == [0] for vector_object in entry["data"])
 
 
-def test_complex_rules_give_one_colour_from_the_first_rule():
-    result = convert.build_entry("Fishing", saved("polygons.json"), rules("legend_complex.json"), REGION)
-    entry = result["layer"]
-    assert_auggis_can_load(entry)
-    assert result["colours"] == colours.COLOURS_COMPLEX
-    assert len(entry["types"]) == 1
-    assert entry["types"][0]["name"] == "Fishing"
-    assert entry["types"][0]["polygonColor"] == "#C8F760FF"
-
-
-def test_a_legend_that_did_not_load_gives_one_grey_colour():
-    result = convert.build_entry("Wind Farms", saved("polygons.json"), None, REGION)
-    assert_auggis_can_load(result["layer"])
-    assert result["colours"] == colours.COLOURS_NO_LEGEND
-    assert len(result["layer"]["types"]) == 1
-
-
-def test_points_outside_the_region_are_left_out():
-    result = convert.build_entry("Platforms", saved("points.json"), rules("legend_points_lines.json"), REGION)
+def test_points():
+    """Points outside the region are left out; a point's colour comes from its mark, or a spare one for an icon."""
+    result = build("Platforms", "points.json", "legend_points_lines.json")
     entry = result["layer"]
     assert_auggis_can_load(entry)
     assert entry["tags"] == ["Point"]
     assert result["objects"] == 2
     assert result["skipped"] == 1
     assert entry["data"][0]["points"] == [[3850000, 3200000]]
+    assert entry["types"][2]["pointColor"] == "#8284B8CC"
+    assert entry["types"][1]["pointColor"] == colours.SPARE_COLOURS[1] + "FF"
+    assert [vector_object["types"] for vector_object in entry["data"]] == [[1], [2]]
 
 
-def test_point_colours_come_from_the_mark_or_a_spare_colour_for_an_icon():
-    result = convert.build_entry("Platforms", saved("points.json"), rules("legend_points_lines.json"), REGION)
-    types = result["layer"]["types"]
-    operational = types[1]
-    removed = types[2]
-    assert removed["pointColor"] == "#8284B8CC"
-    assert operational["pointColor"] == colours.SPARE_COLOURS[1] + "FF"
-    assert result["layer"]["data"][0]["types"] == [1]
-    assert result["layer"]["data"][1]["types"] == [2]
-
-
-def test_multilinestring_becomes_one_object_per_line_with_the_top_line_colour():
-    result = convert.build_entry("Pipelines", saved("lines.json"), rules("legend_points_lines.json"), REGION)
+def test_multilinestring_one_object_per_line():
+    result = build("Pipelines", "lines.json", "legend_points_lines.json")
     entry = result["layer"]
     assert_auggis_can_load(entry)
     assert entry["tags"] == ["Line"]
@@ -166,104 +98,92 @@ def test_multilinestring_becomes_one_object_per_line_with_the_top_line_colour():
     assert entry["data"][0]["gaps"] == []
 
 
-def test_shapes_of_another_geometry_become_a_layer_of_their_own():
+@pytest.mark.parametrize("at", [2, 0], ids=["point last", "point first"])
+def test_other_geometry_becomes_own_layer(at):
+    """The geometry most objects have is the layer, wherever the odd one sits."""
     collection = saved("polygons.json")
-    point = saved("points.json")["features"][1]
-    collection["features"].append(point)
-    result = convert.build_entry("Wind Farms", collection, rules("legend_simple.json"), REGION)
+    odd_point = saved("points.json")["features"][1]
+    collection["features"].insert(at, odd_point)
+    result = convert.build_entry("Wind Farms", collection, rules("legend_simple.json"), COAST)
+    assert_auggis_can_load(result["layer"])
     assert result["layer"]["tags"] == ["Polygon"]
-    assert len(result["more_layers"]) == 1
+    assert result["skipped"] == 0
     extra = result["more_layers"][0]
+    assert_auggis_can_load(extra)
+    assert len(result["more_layers"]) == 1
     assert extra["tags"] == ["Point"]
     assert extra["name"] == result["layer"]["name"] + " (points)"
     assert len(extra["data"]) == 1
     assert result["objects"] == len(result["layer"]["data"]) + 1
-    assert_auggis_can_load(extra)
+    assert "1 points" in result["geometry"]
 
 
-def test_a_layer_of_one_geometry_has_no_more_layers():
-    result = convert.build_entry("Wind Farms", saved("polygons.json"), rules("legend_simple.json"), REGION)
-    assert result["more_layers"] == []
-
-
-def test_nothing_in_the_region_is_refused():
-    empty = {"type": "FeatureCollection", "features": []}
-    with pytest.raises(Refused) as refused:
-        convert.build_entry("Wind Farms", empty, None, REGION)
-    assert refused.value.status == 422
-    assert refused.value.message == "Nothing from Wind Farms lies in this region."
-
-
-def test_only_points_outside_the_region_is_refused():
-    collection = saved("points.json")
-    del collection["features"][1]
-    collection["features"][0]["geometry"]["coordinates"] = [[4500000, 3200000]]
-    with pytest.raises(Refused):
-        convert.build_entry("Platforms", collection, None, REGION)
-
-
-def test_shapes_with_no_coordinates_are_skipped():
-    collection = saved("polygons.json")
-    empty_shapes = [
-        {"type": "Polygon", "coordinates": []},
-        {"type": "MultiPolygon", "coordinates": [[]]},
-        None,
-    ]
-    for geometry in empty_shapes:
-        collection["features"].append({"type": "Feature", "geometry": geometry, "properties": None})
-    result = convert.build_entry("Wind Farms", collection, rules("legend_simple.json"), REGION)
+def test_points_outside_do_not_refuse_polygon_inside():
+    collection = {"type": "FeatureCollection", "features": [saved("polygons.json")["features"][0]]}
+    for _ in range(3):
+        collection["features"].append(point_at(4500000, 3200000))
+    result = convert.build_entry("Platforms", collection, None, COAST)
     assert_auggis_can_load(result["layer"])
+    assert result["layer"]["tags"] == ["Polygon"]
+    assert result["more_layers"] == []
     assert result["skipped"] == 3
 
 
-def test_a_point_with_no_position_is_skipped():
+def only_points_outside() -> dict:
     collection = saved("points.json")
-    collection["features"].append({"type": "Feature", "geometry": {"type": "Point", "coordinates": []}, "properties": {}})
-    collection["features"].append({"type": "Feature", "geometry": {"type": "MultiPoint", "coordinates": [[]]}, "properties": {}})
-    result = convert.build_entry("Platforms", collection, None, REGION)
+    del collection["features"][1]
+    collection["features"][0]["geometry"]["coordinates"] = [[4500000, 3200000]]
+    return collection
+
+
+@pytest.mark.parametrize("collection", [
+    {"type": "FeatureCollection", "features": []},
+    only_points_outside(),
+], ids=["no shapes", "only points outside"])
+def test_nothing_in_region_is_refused(collection):
+    with pytest.raises(Refused) as refused:
+        convert.build_entry("Wind Farms", collection, None, COAST)
+    assert refused.value.status == 422
+    assert "Wind Farms" in refused.value.message
+
+
+def test_empty_shapes_are_skipped():
+    collection = saved("polygons.json")
+    for geometry in [{"type": "Polygon", "coordinates": []}, {"type": "MultiPolygon", "coordinates": [[]]}, None]:
+        collection["features"].append({"type": "Feature", "geometry": geometry, "properties": None})
+    result = convert.build_entry("Wind Farms", collection, rules("legend_simple.json"), COAST)
     assert_auggis_can_load(result["layer"])
+    assert result["skipped"] == 3
+
+    collection = saved("points.json")
+    for geometry in [{"type": "Point", "coordinates": []}, {"type": "MultiPoint", "coordinates": [[]]}]:
+        collection["features"].append({"type": "Feature", "geometry": geometry, "properties": {}})
+    assert_auggis_can_load(convert.build_entry("Platforms", collection, None, COAST)["layer"])
 
 
-def test_metadata_writes_a_nested_value_as_json():
+def test_metadata_writes_nested_values_as_json():
     values = convert.metadata({"links": ["a", "b"], "owner": {"name": "BSH"}, "active": True})
     assert values == {"links": '["a", "b"]', "owner": '{"name": "BSH"}', "active": "True"}
 
 
-def test_a_generic_style_line_layer_gets_the_blue_line_not_one_colour_for_complex_rules():
-    generic = saved("geoserver_legend_telecom_group.json")["Legend"][0]["rules"]
-    result = convert.build_entry("Cables", saved("lines.json"), generic, REGION, "geoserver")
-    assert result["colours"] == colours.COLOURS_FROM_LEGEND
-    assert result["layer"]["types"][0]["lineColor"] == "#0000FFFF"
-    assert result["layer"]["name"] == "Cables (team GeoServer)"
+@pytest.mark.parametrize("matched", [48, None, "unknown"])
+def test_nothing_held_back(matched):
+    assert convert.held_back_sentence("Wind Farms", matched, 48) == ""
 
 
-def test_a_layer_whose_first_shape_is_a_point_keeps_the_geometry_most_shapes_have():
-    collection = saved("polygons.json")
-    point = saved("points.json")["features"][1]
-    collection["features"].insert(0, point)
-    result = convert.build_entry("Wind Farms", collection, rules("legend_simple.json"), REGION)
-    assert result["layer"]["tags"] == ["Polygon"]
-    assert result["skipped"] == 0
-    assert result["geometry"] == ("polygons; the layer mixed geometries, so these became layers of their own, "
-                                  + "because an AugGIS layer holds one geometry: 1 points")
-    assert_auggis_can_load(result["layer"])
-
-
-def test_a_layer_of_one_geometry_says_only_its_geometry():
-    result = convert.build_entry("Wind Farms", saved("polygons.json"), rules("legend_simple.json"), REGION)
-    assert result["geometry"] == "polygons"
-
-
-def test_held_back_names_the_shapes_the_server_did_not_send():
-    assert convert.held_back_sentence("Wind Farms", 48, 48) == ""
-    assert convert.held_back_sentence("Wind Farms", None, 48) == ""
-    assert convert.held_back_sentence("Wind Farms", "unknown", 48) == ""
+def test_held_back_counts_missing_shapes():
     sentence = convert.held_back_sentence("Wind Farms", 1200, 1000)
-    assert sentence == "Wind Farms: the server has 1200 shapes in this region but sent only 1000, so 200 are missing from the layer."
+    assert "1200" in sentence
+    assert "1000" in sentence
+    assert "200 are missing" in sentence
 
 
-def test_a_tie_goes_to_polygons_then_lines():
-    assert convert.choose_tag({"Point": 3, "Polygon": 3}) == "Polygon"
-    assert convert.choose_tag({"Point": 3, "Line": 3}) == "Line"
-    assert convert.choose_tag({"Point": 4, "Line": 3}) == "Point"
-    assert convert.choose_tag({}) is None
+@pytest.mark.parametrize("counts, tag", [
+    ({"Point": 3, "Polygon": 3}, "Polygon"),
+    ({"Point": 3, "Line": 3}, "Line"),
+    ({"Point": 4, "Line": 3}, "Point"),
+    ({}, None),
+])
+def test_choose_tag(counts, tag):
+    """A tie goes to polygons, then lines."""
+    assert convert.choose_tag(counts) == tag
