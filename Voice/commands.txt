@@ -1,240 +1,27 @@
-FIRST TIME
+# AugGIS Voice Stack — Quick Commands (run from Voice/)
 
-docker volume create auggis-ollama
+# Start / rebuild stack
 docker compose -f voice-stack.yml up -d --build
-docker compose -f voice-stack.yml exec llm ollama pull llama3.2:3b
 
+# Pull embedding model (first run only)
+docker exec -it voice-llm-1 ollama pull nomic-embed-text
 
-RUN
+# Check readiness
+curl http://localhost:8080/health
 
-docker compose -f voice-stack.yml up -d
-irm http://localhost:8080/health
-
-Wants ready:true. Whisper takes about 20 seconds to answer after a cold start.
-
-WARM IT UP BEFORE THE DEMO
-
-The first command after the containers start takes about 13 seconds, because Ollama loads
-the model on the first request. The headset gives up at 30 seconds, so a cold first press
-in the headset can fail with "Voice helper unreachable" while nothing is actually wrong.
-Warm it from the laptop first, then every press is about 1 second:
-
-curl.exe -F "audio=@samples\test-show-population.wav" -F "layers=[\"Population\"]" http://localhost:8080/voice
-
-Run it twice. The second one should report total under 2000 in timings_ms.
-
-
-BEFORE A HEADSET SESSION
-
-Laptop and Quest on the same Wi-Fi (iotroam, or the ASUS router on location).
-
-Get-NetConnectionProfile
-  NetworkCategory must be Private. Set-NetConnectionProfile -InterfaceAlias WiFi -NetworkCategory Private
-
-Get-NetFirewallRule -DisplayName "AugGIS voice helper" | Select-Object DisplayName, Enabled, Profile
-  Profile must include the profile the Wi-Fi is on.
-
-ipconfig
-  The iotroam adapter's IPv4 address. This is the address the headset needs.
-
-Then open http://<that IP>:8080/health in the HEADSET's browser. ready:true or fix it now.
-localhost answering on the laptop does not mean the headset can reach it.
-
-Start the AugGIS server, join the session from the headset by typing that same IP, and
-load a config that has layers. The headset finds the helper from the session address, so
-the helper has to be on the machine the session was joined from.
-
-
-IN THE HEADSET
-
-World view toggle opens the voice menu. Pinch Record, speak, pinch Record again to send.
-Commands come back on the panel and are applied to the layers, for every headset in the session.
-
-
-TESTING WITHOUT A HEADSET
-
-python voice.py --layers "Population,Bathymetry,Shipping lanes,Wind farms"
-
-Enter starts recording, Enter stops it.
-
-
-PICK A MIC
-
-python voice.py --list-mics
-python voice.py --layers "Population,Bathymetry" --mic "Microphone (Camo)"
-
-
-NO MIC
-
-python voice.py --layers "Population,Bathymetry" --wav samples\test-hide-bathymetry.wav --once
-
-
-CHECKS
-
-docker compose -f voice-stack.yml ps
-docker compose -f voice-stack.yml logs helper --tail 40
-docker compose -f voice-stack.yml exec llm nvidia-smi
-  The helper service is now called interface:
-docker compose -f voice-stack.yml logs interface --tail 40
-
-Watch what the headset sends, live, while wearing it:
-docker compose -f voice-stack.yml logs interface -f
-
-Send the same request the headset sends, from the laptop:
-curl.exe -F "audio=@samples\test-hide-bathymetry.wav" -F "layers=[\"Bathymetry\"]" http://localhost:8080/voice
-
-
-HEADSET LOGS
-
-adb logcat -s Unity | findstr "[Voice]"
-
-
-AFTER EDITING prompt.json
-
-docker restart auggis-voice-helper
-  The prompt is now interface\voice-prompt.json, bind-mounted, so a restart applies it:
+# Apply prompt edits without rebuilding
 docker restart auggis-interface
 
+# Rebuild after Python edits
+docker compose -f voice-stack.yml up -d --build interface search
 
-STOP
+# Tail logs
+docker logs -f auggis-interface
+docker logs -f auggis-search
 
+# Run tests
+pytest interface
+pytest search
+
+# Stop stack
 docker compose -f voice-stack.yml down
-
-
-DOCKER WILL NOT START
-
-rename %LOCALAPPDATA%\Docker\run to run.old, then start Docker Desktop
-or run C:\Users\schre\start-docker.ps1, which moves those folders aside and starts Docker
-do not click Reset to factory defaults
-
-
-DOWNLOAD A LAYER (EMODnet shapes, groups and pictures; nothing goes to the headset)
-
-After editing search\ or interface\, rebuild those 2:
-docker compose -f voice-stack.yml up -d --build search interface
-
-Wait until search is ready (about 20 seconds, longer when a map server is slow):
-irm http://localhost:8080/health
-
-Search, numbered g1.. for the team GeoServer and e1.. for EMODnet, with each layer's kind:
-python layers.py search "wind farms"
-
-Download one of the results (--pick 3 means e3):
-python layers.py download "wind farms" --pick e1
-
-Download by catalogue name, the last column of search:
-python layers.py download --name windfarmspoly
-python layers.py download --name pipelines
-python layers.py download --name platforms
-
-Refused on purpose, to see the sentences:
-python layers.py download --name coastlines
-python layers.py download --name windfarmspoly --as-picture --region 4200000,2600000,4300000,2700000
-
-Another region, minx,miny,maxx,maxy in EPSG:3035:
-python layers.py download --name windfarmspoly --region 4014524,3364377,4208057,3634271
-
-Write the entry, or a one-layer config zip:
-python layers.py download --name windfarmspoly --out "C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\windfarms.json"
-python layers.py download --name windfarmspoly --zip "C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\windfarms-test.zip"
-
-Without the script (PowerShell 5 or 7):
-irm http://localhost:8080/download -Method Post -ContentType application/json -Body '{"source":"emodnet","name":"windfarmspoly"}'
-
-Offline tests:
-python -m pytest search
-
-
-SEE THE TEST ZIP ON THE TABLE (README.md, "See it on the table", has every step explained)
-
-$Server = "C:\Users\schre\Documents\GitHub\Internship\personal development branch\Builds\server-1005-rebased\AugGISServer.exe"
-$Zip = "C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\windfarms-test.zip"
-$Log = "C:\Users\schre\Documents\GitHub\Internship\personal development branch\Builds\windfarms-test.log"
-Start-Process -FilePath $Server -ArgumentList "-batchmode", "-nographics", "-logFile", "`"$Log`"", "`"configUrl=$Zip`"" -WindowStyle Hidden
-Get-NetUDPEndpoint -LocalPort 50123
-
-Keep the quotes around configUrl: the path has spaces. Not the Config Tool's launch_server,
-it drops the quotes.
-
-Select-String -Path $Log -Pattern "Launch argument set", "Loaded config", "Loading layer", "Config import completed", "CONFIG WARNING", "Shape data is incorrect"
-
-"Shape data is incorrect" = AugGIS left off one polygon too small to draw; the import still completes.
-ipconfig | Select-String "IPv4"
-
-Quest: same wifi, Join Session, IP, <laptop address>:50123
-
-Stop-Process -Name AugGISServer
-
-
-GROUPS AND PICTURES (README.md, "Groups" and "Pictures", explains every field)
-
-A group, merged into one layer with one type per member (the summary lists every member):
-python layers.py download --name powercables
-python layers.py download --name telecablesactual --zip "C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\cables-test.zip"
-
-A group that mixes polygons and points (the points are named as left out):
-python layers.py download --name cp_wp7_marine_aggregates
-
-A picture layer, as a PNG of the region:
-python layers.py download --name vesseldensity_allavg --zip "C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\vessels-test.zip"
-python layers.py download --name emodnet:mean_multicolour --out "C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\depth.json"
-  writes depth.json and depth.png in SessionWork
-
-Any layer as the server draws it, even one with shapes:
-python layers.py download --name windfarmspoly --as-picture
-python layers.py download --name powercables --as-picture
-
-Without the script:
-irm http://localhost:8080/download -Method Post -ContentType application/json -Body '{"source":"emodnet","name":"vesseldensity_allavg"}'
-irm http://localhost:8080/download -Method Post -ContentType application/json -Body '{"source":"emodnet","name":"windfarmspoly","as_picture":true}'
-
-Start the server with the zip as in SEE THE TEST ZIP ON THE TABLE above, with $Zip set to that zip.
-A picture zip also logs "Loaded image emodnet_<name>.png".
-
-See-through parts of a picture will almost certainly show as solid white or black: RasterQuadMat
-is an opaque material. README.md, Pictures, has the 2 options.
-
-
-TEAM GEOSERVER (README.md, "Team GeoServer"; needs GEOSERVER_USER and GEOSERVER_PASSWORD in .env)
-
-Its layers show as "unknown" in the search; what each is gets asked when it is downloaded.
-python layers.py search "wind farms implemented"
-python layers.py download "wind farms implemented" --pick g1
-python layers.py download --source geoserver --name northsee:NS_Pipelines --zip "C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\geoserver-pipelines-test.zip"
-
-A group (4 telecom cable layers, merged, one colour each):
-python layers.py download --source geoserver --name northsee:NS_Telecom_Cables_Emodnet_2026
-
-A raster, as a PNG of the region:
-python layers.py download --source geoserver --name northsee:NS_Bathymetry_Raster --out "C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\bathymetry.json"
-
-Refused on purpose (no such layer for the read-only login):
-python layers.py download --source geoserver --name northsee:NS_Pipelines_DT
-
-Without the script:
-irm http://localhost:8080/download -Method Post -ContentType application/json -Body '{"source":"geoserver","name":"northsee:NS_Wind_Farms_Implemented"}'
-
-Is the login set in the container? ("geoserver_login": true)
-docker exec auggis-search python -c "import urllib.request; print(urllib.request.urlopen('http://localhost:8090/health').read().decode())"
-
-After editing .env:
-docker compose -f voice-stack.yml up -d search
-
-
-DOWNLOAD FROM THE HEADSET (README.md, "Download from the headset")
-
-Say on the headset: "search for wind farms", then "download the first one". Or in one go: "download the wind farms".
-The panel shows one line, such as: Downloaded Wind Farms (North Sea, team GeoServer) on the helper: 14 shapes, 14 objects.
-Nothing is kept and nothing goes to the headset or the map.
-
-A spoken test sentence without a headset (Windows speech, 16 kHz mono, written to SessionWork):
-Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile("C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\download-wind-farms.wav", (New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono'))); $s.Speak("download the wind farms"); $s.Dispose()
-
-Post it to /voice with the session's region (the "downloads" field holds the result; layers can be left out for a download):
-curl.exe -F "audio=@C:\Users\schre\Documents\GitHub\Internship\personal development branch\SessionWork\download-wind-farms.wav" -F "region=3797132,3137432,3965925,3291676" http://localhost:8080/voice
-
-The same sentence typed instead of spoken:
-curl.exe -F "text=download the wind farms" -F "region=3797132,3137432,3965925,3291676" http://localhost:8080/voice
-
-A region where nothing lies, for the refusal line:
-curl.exe -F "text=download the wind farm polygons from EMODnet" -F "region=2000000,2000000,2010000,2010000" http://localhost:8080/voice
