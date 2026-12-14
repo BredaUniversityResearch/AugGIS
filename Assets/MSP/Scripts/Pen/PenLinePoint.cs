@@ -3,8 +3,7 @@ using Unity.Netcode;
 using UnityEngine;
 
 /// <summary>
-/// A single point of a PenLine. Points are addressed by a stable Id so that concurrent
-/// edits (inserts/removals by different users) do not shift each other's targets.
+/// A single point of a PenLine. Points are addressed by a stable Id so that concurrent edits (inserts/removals by different users) do not shift each other's targets.
 /// Position is in the line's local space.
 /// </summary>
 public struct PenLinePoint : IEquatable<PenLinePoint>, INetworkSerializeByMemcpy

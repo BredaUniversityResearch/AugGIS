@@ -10,7 +10,7 @@ public class Pen : MonoBehaviour
 {
 	public event Action<Color> ColorChangedEvent;
 	public event Action<float> WidthChangedEvent;
-	public event Action<Vector3> ExternalLineSpawnerEvent;
+	public event Action<Vector3, int> ExternalLineSpawnerEvent; //Local position, spawn request id (pass back to OnSpawnedLineReady)
 
 	[Header("General")]
 	[SerializeField] private GameObject[] m_coloredObjects;
@@ -68,6 +68,10 @@ public class Pen : MonoBehaviour
 	//Line this pen asked to continue, waiting for the answer
 	private PenLine m_pendingContinueLine = null;
 	private Vector3 m_pendingContinueStartPosition;
+
+	//Externally spawned (networked) line this pen is waiting for. Spawned lines arrive asynchronously, possibly after the stroke ended.
+	private int m_spawnRequestId = 0;
+	private int m_pendingSpawnId = -1;
 
 	private static readonly List<Pen> ms_heldPens = new List<Pen>();
 
@@ -171,6 +175,32 @@ public class Pen : MonoBehaviour
 		m_currentLine = a_newLine;
 	}
 
+	/// <summary>
+	/// Called when an externally spawned line (requested through ExternalLineSpawnerEvent) is ready.
+	/// If the stroke that requested it has already ended (quick tap) or a newer stroke started, the line is finished immediately,
+	/// otherwise it would stay unfinished forever and could never be erased or edited.
+	/// </summary>
+	public void OnSpawnedLineReady(PenLine a_line, int a_requestId)
+	{
+		if (a_line == null)
+			return;
+
+		if (m_drawing && a_requestId == m_pendingSpawnId)
+		{
+			m_pendingSpawnId = -1;
+			SetCurrentLine(a_line);
+			return;
+		}
+
+		if (a_requestId == m_pendingSpawnId)
+		{
+			m_pendingSpawnId = -1;
+		}
+
+		a_line.SetClosedWithoutNotify(false);
+		a_line.FinishLine();
+	}
+
 	void UpdateDrawing()
 	{
 		if (m_drawing == false)
@@ -234,6 +264,7 @@ public class Pen : MonoBehaviour
 	{
 		m_currentLine = null;
 		m_strokeBuilderLine = null;
+		m_pendingSpawnId = -1; //A spawn reply from a previous stroke must not hijack this one
 		m_smoothedHitPosition = a_hitPosition;
 
 		m_drawing = true;
@@ -326,7 +357,8 @@ public class Pen : MonoBehaviour
 		}
 		else
 		{
-			ExternalLineSpawnerEvent.Invoke(m_penLineRootTransformReference.TransformRef.InverseTransformPoint(a_hitPosition));
+			m_pendingSpawnId = ++m_spawnRequestId;
+			ExternalLineSpawnerEvent.Invoke(m_penLineRootTransformReference.TransformRef.InverseTransformPoint(a_hitPosition), m_pendingSpawnId);
 		}
 	}
 

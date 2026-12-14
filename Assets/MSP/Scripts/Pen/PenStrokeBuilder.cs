@@ -2,8 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// Decides, per raw pen sample, whether the stroke needs a new point or whether the
-/// last ("live") point can simply be moved because the stroke is still straight.
+/// Decides, per raw pen sample, whether the stroke needs a new point or whether the last ("live") point can simply be moved because the stroke is still straight.
 /// All values are in the line's local space.
 /// </summary>
 public class PenStrokeBuilder

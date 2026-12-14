@@ -57,13 +57,13 @@ public class PenNetworking : NetworkBehaviour
 		m_pen.SetColorWithoutNotify(a_newValue);
 	}
 
-	void OnLineSpawned(Vector3 a_newLinePos)
+	void OnLineSpawned(Vector3 a_newLinePos, int a_requestId)
 	{
-		SpawnLineServerRpc(a_newLinePos, NetworkManager.Singleton.LocalClientId);
+		SpawnLineServerRpc(a_newLinePos, NetworkManager.Singleton.LocalClientId, a_requestId);
 	}
 
 	[Rpc(SendTo.Server,RequireOwnership = false)]
-	void SpawnLineServerRpc(Vector3 a_localPosition, ulong a_clientId)
+	void SpawnLineServerRpc(Vector3 a_localPosition, ulong a_clientId, int a_requestId)
 	{
 		PenLine newLine = Instantiate(m_pen.LinePrefab);
 
@@ -75,17 +75,17 @@ public class PenNetworking : NetworkBehaviour
 
 		if(a_clientId == NetworkManager.Singleton.LocalClientId)
 		{
-			InternalInitialiseSpawnedLine(newLine, instanceNetworkObject, a_localPosition);
+			InternalInitialiseSpawnedLine(newLine, instanceNetworkObject, a_localPosition, a_requestId);
 		}
 		else
 		{
-			InstantiateLineRpc(instanceNetworkObject.NetworkObjectId, a_clientId, a_localPosition, RpcTarget.Single(a_clientId, RpcTargetUse.Temp));
+			InstantiateLineRpc(instanceNetworkObject.NetworkObjectId, a_clientId, a_localPosition, a_requestId, RpcTarget.Single(a_clientId, RpcTargetUse.Temp));
 		}
 	}
 
 	//[Rpc(SendTo.NotServer,RequireOwnership = false)] //KH: send to specific client to avoid the check
 	[Rpc(SendTo.SpecifiedInParams,RequireOwnership = false)]
-	void InstantiateLineRpc(ulong a_lineId, ulong a_clientId, Vector3 a_localPosition, RpcParams rpcParams = default)
+	void InstantiateLineRpc(ulong a_lineId, ulong a_clientId, Vector3 a_localPosition, int a_requestId, RpcParams rpcParams = default)
 	{
 		//if (NetworkManager.Singleton.LocalClientId != a_clientId)
 		//	return;
@@ -104,13 +104,12 @@ public class PenNetworking : NetworkBehaviour
 		//Get spawned line by ID to initialise it
 		if(NetworkManager.SpawnManager.SpawnedObjects.TryGetValue(a_lineId, out NetworkObject lineInstance))
 		{
-			InternalInitialiseSpawnedLine(lineInstance.GetComponent<PenLine>(), lineInstance, a_localPosition);
+			InternalInitialiseSpawnedLine(lineInstance.GetComponent<PenLine>(), lineInstance, a_localPosition, a_requestId);
 		}
 	}
 
-	private void InternalInitialiseSpawnedLine(PenLine a_line, NetworkObject a_lineNetworkObject, Vector3 a_localPosition)
+	private void InternalInitialiseSpawnedLine(PenLine a_line, NetworkObject a_lineNetworkObject, Vector3 a_localPosition, int a_requestId)
 	{
-		m_pen.SetCurrentLine(a_line);
 		a_line.ChangeLineColor(m_syncedPenColor.Value);
 		a_line.ChangeLineWidth(m_syncedPenWidth.Value);
 
@@ -121,6 +120,9 @@ public class PenNetworking : NetworkBehaviour
 
 		a_line.transform.localRotation = Quaternion.identity;
 		a_line.transform.localPosition = a_localPosition;
+
+		//Last: the pen may finish the line right away (stroke already ended), which bakes the collider from the final transform
+		m_pen.OnSpawnedLineReady(a_line, a_requestId);
 	}
 
 	private void OnWidthChanged(float a_width)
